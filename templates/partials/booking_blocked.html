@@ -1,0 +1,15 @@
+{# Shown instead of the booking options when Django won't start a booking. Expects `dorm` and `gender_ok`. #}
+<div class="d-flex justify-content-center">
+    <div class="bg-light text-dark p-4 rounded-3 text-center" style="max-width: 600px; width: 100%;" role="status">
+        {% if not dorm.is_on_stellar or not stellar_enabled %}
+        <h3 class="h4 fw-bold mb-2">Not open for booking yet</h3>
+        <p class="mb-0">This dorm isn't listed on the Stellar contract yet, so it can't be booked. Check back soon.</p>
+        {% elif dorm.is_fully_booked %}
+        <h3 class="h4 fw-bold mb-2">This room is fully booked</h3>
+        <p class="mb-0">Every bed is taken or held for payment. Holds expire after 10 minutes, so check back soon.</p>
+        {% elif not gender_ok %}
+        <h3 class="h4 fw-bold mb-2">This dorm is {{ dorm.get_gender_policy_display|lower }}</h3>
+        <p class="mb-0">Based on the gender on your profile, you can't book this room. Browse the other listings for a room that fits.</p>
+        {% endif %}
+    </div>
+</div>

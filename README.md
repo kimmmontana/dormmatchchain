@@ -25,7 +25,7 @@ Finding student housing and compatible roommates is often slow and uncertain. **
 
 - Students browse **solo rooms** and book them directly, or join the **waitlist for a shared room**.
 - When a shared room's waitlist reaches capacity, every resident on it is **approved automatically**.
-- Students pay by QR code and submit a payment reference, or pay **straight from a Stellar wallet**. **Administrators** verify bookings and manage availability from a dashboard.
+- Students pay **straight from a Stellar wallet** (XLM on testnet). The smart contract approves bookings automatically; **administrators** manage listings, owners and moderation from a dashboard.
 - Wallet payments go into a **Stellar Soroban smart contract** that holds them in escrow, so students are refunded automatically if a booking is declined.
 
 ## Screenshots
@@ -37,8 +37,8 @@ Finding student housing and compatible roommates is often slow and uncertain. **
 | ![Shared dorm listings](docs/screenshots/shared-dorms.png) | ![Booking status page](docs/screenshots/booking-status.png) |
 
 <p align="center">
-  <img src="docs/screenshots/stellar-payment.png" alt="Booking with QR payment or Stellar wallet" width="640"><br>
-  <em>Book with a QR payment reference, or pay instantly from a Freighter wallet on Stellar.</em>
+  <img src="docs/screenshots/stellar-payment.png" alt="Booking with a Stellar wallet" width="640"><br>
+  <em>Pay instantly from a Freighter wallet on Stellar. (Screenshot predates the removal of the QR option.)</em>
 </p>
 
 ---
@@ -67,7 +67,6 @@ Finding student housing and compatible roommates is often slow and uncertain. **
 - **Student accounts.** Custom user model with school, degree program, contact details, and gender identity.
 - **Solo dorms.** Browse available single-occupancy rooms and book them directly.
 - **Shared dorms with waitlisting.** Join a shared room's waitlist. When the waitlist reaches the room's capacity, every waitlisted booking is approved automatically.
-- **Payment verification.** Students submit a payment reference (via QR code payment) and the admin verifies it.
 - **Booking status tracking.** Students see each booking's state: *Waitlisted → Approved*, or *Cancelled / Declined* with a refund.
 - **Admin dashboard.** Built on the Django admin, with validation rules that enforce room capacity and room-type constraints.
 - **Stellar wallet payments.** Students pay in XLM from their [Freighter](https://www.freighter.app/) wallet. A Soroban smart contract approves the booking by itself: solo rooms instantly, shared rooms once they fill. Until then the payment is held in escrow.
@@ -262,7 +261,7 @@ The server only submits the exact `book` call it prepared, for the same contract
 **To enable it**, set these in `.env`:
 
 ```bash
-STELLAR_CONTRACT_ID=CA3ICHL4GTVZDLYBMLC6Q4PBS2ZEXIZGQ4GLSSIZ3GE4DFH62BCVADUE
+STELLAR_CONTRACT_ID=CAL63BMZARZE3HLVBKFTKIB3MTP7TI5DMZXPFGLQDBIVBNTY4AMQOVIN
 STELLAR_ADMIN_SECRET=S...   # contract admin key, for the admin actions (listing, declining)
 ```
 
@@ -280,19 +279,19 @@ Approving and waitlisting need no admin action: the contract does both when the 
 
 | Item              | Value |
 | ----------------- | ----- |
-| **Contract ID**   | [`CA3ICHL4GTVZDLYBMLC6Q4PBS2ZEXIZGQ4GLSSIZ3GE4DFH62BCVADUE`](https://stellar.expert/explorer/testnet/contract/CA3ICHL4GTVZDLYBMLC6Q4PBS2ZEXIZGQ4GLSSIZ3GE4DFH62BCVADUE) |
+| **Contract ID**   | [`CAL63BMZARZE3HLVBKFTKIB3MTP7TI5DMZXPFGLQDBIVBNTY4AMQOVIN`](https://stellar.expert/explorer/testnet/contract/CAL63BMZARZE3HLVBKFTKIB3MTP7TI5DMZXPFGLQDBIVBNTY4AMQOVIN) |
 | Network           | Stellar Testnet (`Test SDF Network ; September 2015`) |
 | Payment token     | Native XLM (`CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC`) |
 | Admin / Treasury  | `GAMQ46K2HEBNQBUJFLPK7QKJM6B6ZCEVGQQPZFTMFIXPNRNKLPOJEFQG` |
-| Deploy transaction| [`ffa223c7…e0225`](https://stellar.expert/explorer/testnet/tx/ffa223c7312fa8adbc0aa48676598178dd3b40fa621f82723330b81f822e0225) |
-| Explore & invoke  | [Stellar Lab](https://lab.stellar.org/r/testnet/contract/CA3ICHL4GTVZDLYBMLC6Q4PBS2ZEXIZGQ4GLSSIZ3GE4DFH62BCVADUE) |
+| Deploy transaction| [`5805c092…2ddc3`](https://stellar.expert/explorer/testnet/tx/5805c092dfdaf9a5f58a184780830a0e5e9548ad953964f4f9edbd1c8f92ddc3) |
+| Explore & invoke  | [Stellar Lab](https://lab.stellar.org/r/testnet/contract/CAL63BMZARZE3HLVBKFTKIB3MTP7TI5DMZXPFGLQDBIVBNTY4AMQOVIN) |
 
-Two sample dorms are listed on-chain: **#1 Class A Solo** (Manila) and **#2 Class B Shared** (Quezon City, capacity 2), each priced at 0.5 XLM. Full deployment details are in [`blockchain/deployments/testnet.json`](blockchain/deployments/testnet.json).
+Four sample Philippine listings are on-chain: **#1 Casa Verde Studio** (Sampaloc, solo, 1.5 XLM), **#2 Lumina Loft 5F** (Katipunan, solo, women only, 2 XLM), **#3 Taft Hub Room 304** (Malate, 4 beds, men only, 0.75 XLM) and **#4 Maginhawa Pods A** (Teachers Village, 4 pods, 0.5 XLM). The matching Django data comes from `dormmatch/sample_listings.py`: `python manage.py seed_demo` loads it into an empty database, and `python manage.py reset_listings --yes` wipes all listings and bookings and recreates it (pair it with a freshly deployed contract). Full deployment details are in [`blockchain/deployments/testnet.json`](blockchain/deployments/testnet.json).
 
 Read a dorm from the live contract:
 
 ```bash
-stellar contract invoke --id CA3ICHL4GTVZDLYBMLC6Q4PBS2ZEXIZGQ4GLSSIZ3GE4DFH62BCVADUE \
+stellar contract invoke --id CAL63BMZARZE3HLVBKFTKIB3MTP7TI5DMZXPFGLQDBIVBNTY4AMQOVIN \
   --network testnet --source <YOUR_IDENTITY> --send=no -- get_dorm --dorm_id 2
 ```
 

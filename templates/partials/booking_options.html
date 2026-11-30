@@ -1,0 +1,11 @@
+{# The "Book This Dorm" section: Stellar payment only. Expects `dorm`, `can_book`, `gender_ok`. #}
+<div class="text-center mb-4">
+    <h2 class="display-5 fw-bold mb-4">Book This Dorm</h2>
+    {% if can_book %}<p class="fs-5 mb-4">Pay with XLM from your Stellar wallet. The DormMatch smart contract records your booking the moment the payment confirms.</p>{% endif %}
+</div>
+
+{% if can_book %}
+{% include "partials/stellar_pay.html" %}
+{% else %}
+{% include "partials/booking_blocked.html" %}
+{% endif %}

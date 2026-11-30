@@ -1,15 +1,18 @@
 {% extends "base.html" %}
 
-{% block title %}Submission Success{% endblock %}
+{% block title %}Booking Received{% endblock %}
 {% load static %}
 
 {% block content %}
 <section class="submission-success py-5">
     <div class="container text-center text-dark">
-        <h1 class="display-5 fw-bold mb-3">Your Payment is Under Review</h1>
-        <p class="fs-5 mb-4">Thank you for your submission. Your request is currently under review.</p>
-        <p class="fs-6 mb-4">You will be notified in your email once your submission has been processed. You can also check your booking status for updates.</p>
-        <a href="{% url 'home' %}" class="btn btn-dark px-4 py-2" style="background-color: #152238;">Return to Homepage</a>
+        <h1 class="display-5 fw-bold mb-3">Your booking is in</h1>
+        <p class="fs-5 mb-4">The message above shows where your booking stands.</p>
+        <p class="fs-6 mb-4">The smart contract settles it automatically: solo rooms are approved right away, and shared rooms are approved for everyone once the last bed is taken.</p>
+        <div class="d-flex justify-content-center gap-2">
+            <a href="{% url 'booking-status' %}" class="btn btn-dark px-4 py-2" style="background-color: #152238;">View my bookings</a>
+            <a href="{% url 'home' %}" class="btn btn-outline-dark px-4 py-2">Return to homepage</a>
+        </div>
     </div>
 </section>
 {% endblock %}

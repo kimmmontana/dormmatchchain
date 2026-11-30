@@ -3,20 +3,28 @@
   "networkPassphrase": "Test SDF Network ; September 2015",
   "rpcUrl": "https://soroban-testnet.stellar.org",
   "contract": "DormMatchBooking",
-  "contractId": "CA3ICHL4GTVZDLYBMLC6Q4PBS2ZEXIZGQ4GLSSIZ3GE4DFH62BCVADUE",
+  "contractId": "CAL63BMZARZE3HLVBKFTKIB3MTP7TI5DMZXPFGLQDBIVBNTY4AMQOVIN",
   "admin": "GAMQ46K2HEBNQBUJFLPK7QKJM6B6ZCEVGQQPZFTMFIXPNRNKLPOJEFQG",
   "treasury": "GAMQ46K2HEBNQBUJFLPK7QKJM6B6ZCEVGQQPZFTMFIXPNRNKLPOJEFQG",
   "paymentToken": {
     "asset": "native (XLM)",
     "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC"
   },
-  "deployTx": "ffa223c7312fa8adbc0aa48676598178dd3b40fa621f82723330b81f822e0225",
+  "deployTx": "5805c092dfdaf9a5f58a184780830a0e5e9548ad953964f4f9edbd1c8f92ddc3",
   "deployedAt": "2026-12-01",
   "seededDorms": [
-    { "dormId": 1, "name": "Class A Solo", "location": "Manila", "roomType": "Solo", "capacity": 1, "priceStroops": 5000000 },
-    { "dormId": 2, "name": "Class B Shared", "location": "Quezon City", "roomType": "Shared", "capacity": 2, "priceStroops": 5000000 }
+    { "dormId": 1, "name": "Casa Verde Studio", "location": "P. Noval St., Sampaloc, Manila (5-min walk to UST)", "roomType": "Solo", "capacity": 1, "priceStroops": 15000000 },
+    { "dormId": 2, "name": "Lumina Loft 5F", "location": "Katipunan Ave., Loyola Heights, Quezon City (near Ateneo and Miriam)", "roomType": "Solo", "capacity": 1, "priceStroops": 20000000 },
+    { "dormId": 3, "name": "Taft Hub Room 304", "location": "Leon Guinto St., Malate, Manila (near DLSU and St. Scholastica's)", "roomType": "Shared", "capacity": 4, "priceStroops": 7500000 },
+    { "dormId": 4, "name": "Maginhawa Pods A", "location": "Maginhawa St., Teachers Village East, Quezon City (jeep to UP Diliman)", "roomType": "Shared", "capacity": 4, "priceStroops": 5000000 }
   ],
+  "seededDormsSource": "dormmatch/sample_listings.py (Django side: python manage.py reset_listings --yes)",
   "previousDeployments": [
+    {
+      "contractId": "CA3ICHL4GTVZDLYBMLC6Q4PBS2ZEXIZGQ4GLSSIZ3GE4DFH62BCVADUE",
+      "deployedAt": "2026-12-01",
+      "note": "Automated booking flow with the old sample dorms. Replaced by the fresh start; its one test booking was declined and refunded first."
+    },
     {
       "contractId": "CB3PBY7GGWEZFD35YSKUT65NSDYE3AVM7C5OCFXELOY6NJKHDUGMR2FQ",
       "deployedAt": "2026-10-27",

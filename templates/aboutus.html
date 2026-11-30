@@ -106,8 +106,8 @@
             <div class="col-md-6 col-lg-3">
                 <div class="about-step h-100">
                     <span class="about-step-number">3</span>
-                    <h3 class="h5 fw-bold text-dark">Pay and submit</h3>
-                    <p class="text-muted mb-0">Scan the QR code and enter your payment reference, or pay in XLM with a Stellar wallet where available.</p>
+                    <h3 class="h5 fw-bold text-dark">Pay with Stellar</h3>
+                    <p class="text-muted mb-0">Pay in XLM from your Freighter wallet. The DormMatch smart contract confirms your booking instantly.</p>
                 </div>
             </div>
             <div class="col-md-6 col-lg-3">
@@ -125,20 +125,20 @@
                 <h3 class="h5 fw-bold text-dark mb-3">What your booking status means</h3>
                 <div class="row g-3">
                     <div class="col-md-6 col-lg-3">
-                        <span class="badge bg-warning text-dark mb-2">Verify</span>
-                        <p class="small text-muted mb-0">We received your booking and are checking your payment.</p>
-                    </div>
-                    <div class="col-md-6 col-lg-3">
                         <span class="badge bg-info text-dark mb-2">Waitlisted</span>
-                        <p class="small text-muted mb-0">Your payment is verified and you're in line for a shared room.</p>
+                        <p class="small text-muted mb-0">Your XLM is held in the smart contract while the shared room fills.</p>
                     </div>
                     <div class="col-md-6 col-lg-3">
                         <span class="badge bg-success mb-2">Approved</span>
-                        <p class="small text-muted mb-0">Your booking is confirmed. Shared rooms are approved once the waitlist reaches capacity.</p>
+                        <p class="small text-muted mb-0">Your booking is confirmed. Solo rooms are approved instantly; shared rooms once every bed is taken.</p>
+                    </div>
+                    <div class="col-md-6 col-lg-3">
+                        <span class="badge bg-secondary mb-2">Cancelled</span>
+                        <p class="small text-muted mb-0">You left the waitlist and your XLM was refunded.</p>
                     </div>
                     <div class="col-md-6 col-lg-3">
                         <span class="badge bg-danger mb-2">Declined</span>
-                        <p class="small text-muted mb-0">The booking wasn't confirmed by the dorm administrator.</p>
+                        <p class="small text-muted mb-0">An administrator removed the booking and your XLM was refunded.</p>
                     </div>
                 </div>
             </div>
@@ -206,8 +206,8 @@
                 </h3>
                 <div id="faq1" class="accordion-collapse collapse" data-bs-parent="#aboutFaq">
                     <div class="accordion-body text-muted">
-                        No. Every dorm accepts payment by QR code and reference number. Paying in XLM with a Stellar wallet
-                        such as Freighter is optional, and only available on dorms that show the Stellar option.
+                        Yes. DormMatch is a Stellar showcase, so every booking is paid in XLM from a Stellar wallet such as
+                        Freighter, set to Testnet. You can get free testnet XLM from Freighter's Friendbot.
                     </div>
                 </div>
             </div>

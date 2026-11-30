@@ -1,8 +1,93 @@
+from django.conf import settings
 from django.db import models
-#from accounts.models import CustomUser
-from django.contrib.auth import get_user_model 
+from django.db.models import Count, Q
+from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
+from django.core.validators import RegexValidator
 from django.utils.timezone import now
+
+from accounts.models import CustomUser
+
+# Booking statuses that occupy a bed. A ForPayment hold only counts while its
+# quote has not expired (see taken_beds_q).
+BED_STATUSES = ('Waitlisted', 'Approved')
+
+# Who may book a gendered dorm, by the gender chosen at signup.
+GENDERS_BY_POLICY = {
+    'Women': {'Cisgender Female', 'Transgender Female'},
+    'Men': {'Cisgender Male', 'Transgender Male'},
+}
+
+middle_initial_validator = RegexValidator(r'^[A-Za-z]{0,3}$', 'Use up to 3 letters, without a period.')
+ph_mobile_validator = RegexValidator(r'^(\+639|09)\d{9}$', 'Use a PH mobile number like 09171234567 or +639171234567.')
+
+
+def taken_beds_q(prefix=''):
+    """Bookings that hold a bed: Waitlisted, Approved, or an unexpired ForPayment hold."""
+    return Q(**{f'{prefix}book_status__in': BED_STATUSES}) | Q(
+        **{f'{prefix}book_status': 'ForPayment', f'{prefix}quote_expires_at__gt': now()}
+    )
+
+
+class LandOwner(models.Model):
+    """A dormitory owner. Admin-managed; owners don't log in for the showcase."""
+
+    OWNER_TYPE_CHOICES = [('individual', 'Individual'), ('company', 'Company')]
+
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='landowner'
+    )
+    owner_type = models.CharField(max_length=10, choices=OWNER_TYPE_CHOICES, default='individual')
+    first_name = models.CharField(max_length=50, help_text='Owner, or contact person for a company.')
+    middle_initial = models.CharField(max_length=3, blank=True, validators=[middle_initial_validator])
+    last_name = models.CharField(max_length=50)
+    suffix = models.CharField(max_length=10, choices=CustomUser.SUFFIX_CHOICES, blank=True)
+    business_name = models.CharField(max_length=150, blank=True, help_text='Shown on listings instead of the name when set.')
+    email = models.EmailField(blank=True)
+    contact_number = models.CharField(max_length=16, validators=[ph_mobile_validator])
+    address = models.CharField(max_length=255, blank=True)
+    is_verified = models.BooleanField(default=False)
+    verified_at = models.DateTimeField(null=True, blank=True)
+    verified_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='verified_owners'
+    )
+    business_permit_no = models.CharField(max_length=50, blank=True)
+    display_photo = models.ImageField(upload_to='owners/', null=True, blank=True)
+    bio = models.TextField(blank=True)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['business_name', 'last_name', 'first_name']
+
+    def __str__(self):
+        return self.display_name
+
+    def save(self, *args, **kwargs):
+        self.middle_initial = self.middle_initial.upper()
+        super().save(*args, **kwargs)
+
+    @property
+    def full_name(self):
+        """e.g. "Juan D. Santos Jr."."""
+        parts = [self.first_name]
+        if self.middle_initial:
+            parts.append(f"{self.middle_initial}.")
+        parts.append(self.last_name)
+        if self.suffix:
+            parts.append(self.get_suffix_display())
+        return " ".join(parts)
+
+    @property
+    def display_name(self):
+        return self.business_name or self.full_name
+
+
+class DormQuerySet(models.QuerySet):
+    def with_beds(self):
+        """Annotate beds_taken so beds_left needs no extra query per dorm."""
+        return self.annotate(beds_taken=Count('bookingstatus', filter=taken_beds_q('bookingstatus__')))
 
 
 class DormAccommodation(models.Model):
@@ -33,10 +118,53 @@ class DormAccommodation(models.Model):
     chain_dorm_id = models.PositiveIntegerField(unique=True, blank=True, null=True)
     price_xlm = models.DecimalField(max_digits=14, decimal_places=7, blank=True, null=True)
 
+    GENDER_POLICY_CHOICES = [
+        ('Women', 'Women only'),
+        ('Men', 'Men only'),
+        ('All', 'All genders'),
+    ]
+    owner = models.ForeignKey(
+        LandOwner, null=True, blank=True, on_delete=models.PROTECT, related_name='dormitories'
+    )
+    gender_policy = models.CharField(max_length=10, choices=GENDER_POLICY_CHOICES, default='All')
+    is_active = models.BooleanField(default=True, help_text='Hidden from listings when off.')
+
+    objects = DormQuerySet.as_manager()
+
     def __str__(self):
         # Define the string representation for the admin panel
         return f"{self.dorm_id}-DORM-{self.room_type.upper()}"
-    
+
+    @property
+    def beds_left(self):
+        """Capacity minus Waitlisted, Approved and unexpired ForPayment bookings.
+
+        Uses the beds_taken annotation from DormQuerySet.with_beds() when present.
+        """
+        taken = getattr(self, 'beds_taken', None)
+        if taken is None:
+            taken = self.bookingstatus_set.filter(taken_beds_q()).count()
+        return max(self.resident_capacity - taken, 0)
+
+    @property
+    def is_fully_booked(self):
+        return self.beds_left == 0
+
+    @property
+    def listing_status(self):
+        return 'Fully booked' if self.is_fully_booked else 'Open'
+
+    @property
+    def is_on_stellar(self):
+        """Listed on the contract with an XLM price, so it can be booked."""
+        return self.chain_dorm_id is not None and self.price_xlm is not None
+
+    def allows_gender(self, gender):
+        """Soft gender-policy check (the contract doesn't know genders)."""
+        if self.gender_policy == 'All':
+            return True
+        return gender in GENDERS_BY_POLICY.get(self.gender_policy, set())
+
     @property
     def price_xlm_display(self):
         """XLM price without trailing zeros, e.g. 0.5 instead of 0.5000000."""
@@ -81,11 +209,15 @@ class DormAccommodation(models.Model):
         
 
 class BookingStatus(models.Model):
+    # Verify belongs to the old QR flow and is removed in phase 5.
     BOOKING_STATUS_CHOICES = [
         ('Verify', 'Verify'),
+        ('ForPayment', 'For Payment'),
         ('Waitlisted', 'Waitlisted'),
         ('Approved', 'Approved'),
         ('Declined', 'Declined'),
+        ('Cancelled', 'Cancelled'),
+        ('Expired', 'Expired'),
     ]
 
     book_id = models.AutoField(primary_key=True, unique=True)
@@ -101,6 +233,11 @@ class BookingStatus(models.Model):
     chain_booking_id = models.PositiveBigIntegerField(unique=True, blank=True, null=True)
     wallet_address = models.CharField(max_length=56, blank=True)
     tx_hash = models.CharField(max_length=64, blank=True)
+    # End of a ForPayment hold (locked quote). Used from phase 4.
+    quote_expires_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        indexes = [models.Index(fields=['dorm_id', 'book_status'], name='booking_dorm_status_idx')]
 
     def __str__(self):
         # Define the string representation for the admin panel
@@ -158,5 +295,70 @@ class BookingStatus(models.Model):
         #Revert occupied_status (yes->no) when deleted
         if self.dorm_id.room_type == 'Solo':
             self.dorm_id.update_occupied_status_solo('No')
+
+
+class DormitoryImage(models.Model):
+    """Extra photos for a listing. The cover photo stays on DormAccommodation.image."""
+
+    dorm = models.ForeignKey(DormAccommodation, on_delete=models.CASCADE, related_name='images')
+    image = models.ImageField(upload_to='dorm_images/gallery/')
+    sort_order = models.PositiveSmallIntegerField(default=0)
+
+    class Meta:
+        ordering = ['sort_order', 'id']
+
+    def __str__(self):
+        return f"Photo {self.sort_order} of {self.dorm.dorm_name}"
+
+
+class StellarTransaction(models.Model):
+    """Ledger of on-chain effects: one row per XLM movement or failed attempt.
+
+    One transaction can produce several rows (the booking that fills a shared
+    room escrows its own payment and releases everyone's), so tx_hash is not
+    unique. Rows are an audit trail: every foreign key uses PROTECT.
+    """
+
+    ACTION_CHOICES = [('book', 'Book'), ('cancel', 'Cancel'), ('decline', 'Decline')]
+    TRANSFER_CHOICES = [
+        ('escrow', 'Escrow (wallet → contract)'),
+        ('release', 'Release (contract → treasury)'),
+        ('refund', 'Refund (contract → wallet)'),
+        ('none', 'None'),
+    ]
+    RESULT_CHOICES = [('success', 'Success'), ('failed', 'Failed')]
+
+    tx_hash = models.CharField(max_length=64, blank=True, db_index=True)
+    action = models.CharField(max_length=10, choices=ACTION_CHOICES)
+    transfer = models.CharField(max_length=10, choices=TRANSFER_CHOICES)
+    amount_xlm = models.DecimalField(max_digits=20, decimal_places=7)
+    fee_xlm = models.DecimalField(max_digits=20, decimal_places=7, default=0)
+    # Balances are captured from the transaction result from phase 4.
+    wallet_post_balance = models.DecimalField(max_digits=20, decimal_places=7, null=True, blank=True)
+    escrow_post_balance = models.DecimalField(max_digits=20, decimal_places=7, null=True, blank=True)
+    result = models.CharField(max_length=10, choices=RESULT_CHOICES, default='success')
+    error_code = models.CharField(max_length=30, blank=True)
+    booking = models.ForeignKey(
+        BookingStatus, null=True, blank=True, on_delete=models.PROTECT, related_name='transactions'
+    )
+    dorm = models.ForeignKey(DormAccommodation, on_delete=models.PROTECT, related_name='transactions')
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='stellar_transactions',
+        help_text='Who signed the transaction.',
+    )
+    ledger = models.PositiveIntegerField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['id']
+
+    def __str__(self):
+        return f"{self.action}/{self.transfer} {self.amount_xlm} XLM ({self.result})"
+
+    @property
+    def explorer_url(self):
+        if not self.tx_hash:
+            return ""
+        return f"{settings.STELLAR_EXPLORER_URL}/tx/{self.tx_hash}"
 
      
