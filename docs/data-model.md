@@ -28,6 +28,7 @@
   - [Booking](#booking)
   - [StellarTransaction](#stellartransaction)
 - [Booking and payment flow](#booking-and-payment-flow)
+  - [How XLM moves: escrow, release and refund](#how-xlm-moves-escrow-release-and-refund)
 - [Wallet binding](#wallet-binding)
 - [Roommate matching](#roommate-matching)
 - [Smart contract changes](#smart-contract-changes)
@@ -360,7 +361,7 @@ The ledger: **every** successful and failed on-chain effect. One row per effect,
 | `id` | `BigAutoField(primary_key=True)` | new | Row order within a transaction matters. |
 | `tx_hash` | `CharField(max_length=64, blank=True, db_index=True)` | new | **Not unique.** Empty when the attempt failed before reaching the network. |
 | `action` | `CharField(max_length=10, choices=[("book",…),("cancel",…),("decline",…)])` | new | The contract function called. |
-| `transfer` | `CharField(max_length=10, choices=[("escrow",…),("release",…),("refund",…),("none",…)])` | new | Which way XLM moved. |
+| `transfer` | `CharField(max_length=10, choices=[("escrow",…),("release",…),("refund",…),("none",…)])` | new | Which way XLM moved. See [How XLM moves](#how-xlm-moves-escrow-release-and-refund). |
 | `amount_xlm` | `DecimalField(max_digits=20, decimal_places=7)` | new | |
 | `fee_xlm` | `DecimalField(max_digits=20, decimal_places=7, default=0)` | new | Network fee paid by the signer. Charged even when a submitted transaction fails. |
 | `wallet_post_balance` | `DecimalField(max_digits=20, decimal_places=7, null=True, blank=True)` | new | Signer's XLM balance **after** the transaction; empty on rows that don't touch a wallet (release). Captured from the transaction result at submit time. |
@@ -424,6 +425,42 @@ All steps are triggered by the student. There is no admin step.
 
 `decline()` remains available to the admin as an optional **moderation** tool (Waitlisted → Declined, with a refund). No normal flow depends on it.
 
+### How XLM moves: escrow, release and refund
+
+`StellarTransaction.transfer` records which way the XLM moved in each row. There are three possible moves, each with a fixed sender and receiver:
+
+| `transfer` | From → to | When it happens | What it means for the student |
+| --- | --- | --- | --- |
+| `escrow` | Student's wallet → contract | Every successful `book()` | The money has left the wallet but is **held**, not paid yet. It can still come back. |
+| `release` | Contract → treasury | The booking becomes Approved (solo at once; shared when the room fills) | The payment is **final**. DormMatch now has the money. |
+| `refund` | Contract → student's wallet | `cancel()` or `decline()` from Waitlisted | The held money goes **back** to the student. |
+| `none` | — | A failed call (e.g. `DormFull`, `InvalidStatus`) | No XLM moved; only the network fee was charged. |
+
+The contract works like a locked box in the middle:
+
+```
+            escrow                  release
+ Student ──────────▶ [ contract ] ──────────▶ Treasury
+    ▲                     │
+    └─────────────────────┘
+            refund
+```
+
+- `escrow` puts money **into** the box; `release` and `refund` take it **out**, forward to the treasury or back to the student.
+- Each escrowed payment leaves the box exactly once: by one release **or** one refund, never both. That's why the contract sets the booking's `amount` to 0 after either one, and why Django keeps the paid amount in `Booking.amount_xlm` instead of copying it from the chain.
+- `escrow_post_balance` always equals the XLM the contract actually holds, so it can be checked against the chain at any time.
+
+**Examples:**
+
+| Situation | Ledger rows | Escrow after |
+| --- | --- | --- |
+| Alice books a shared room (not full) | `book` · `escrow` 0.5 (Alice) | 0.5 |
+| Bob books the last bed, filling the room | `book` · `escrow` 0.5 (Bob) → `release` 0.5 (Alice) → `release` 0.5 (Bob), all with the same `tx_hash` | 1.0 → 0.5 → 0 |
+| A student books a solo room | `book` · `escrow` 0.5 → `release` 0.5, same `tx_hash` | 0.5 → 0 |
+| Alice cancels while Waitlisted | `cancel` · `refund` 0.5 (Alice) | 0 |
+
+**Why escrow and release are separate rows** instead of one "payment" row: for a shared room, paying and being charged for good happen at different times, possibly days apart. The escrow row proves the student paid; the release row proves when the money actually became DormMatch's.
+
 ---
 
 ## Wallet binding
@@ -477,6 +514,8 @@ File: `blockchain/contracts/dorm-booking/src/lib.rs`
 3. Remove `approve_solo()` and `waitlist()`.
 4. Remove `Verify` from `BookingStatus`.
 5. Update `test.rs` and redeploy to testnet (new contract ID; dorms re-listed; update `blockchain/deployments/testnet.json` and `STELLAR_CONTRACT_ID`).
+
+**Status: done (phase 1).** Deployed to testnet as `CA3ICHL4GTVZDLYBMLC6Q4PBS2ZEXIZGQ4GLSSIZ3GE4DFH62BCVADUE`, dorms #1 and #2 re-listed, 18 contract tests passing. Production switches when `STELLAR_CONTRACT_ID` is updated in Vercel.
 
 Payout still goes to the single `treasury` address. Paying landowners directly would need an owner address per dorm and a change to `release()`.
 

@@ -293,7 +293,7 @@ class StellarBookingViewTests(TestCase):
         response = self.post("stellar_prepare_booking", {"address": self.address})
         self.assertEqual(response.status_code, 400)
 
-    @patch("dormmatch.stellar.submit_booking_transaction", return_value=(7, "ab" * 32))
+    @patch("dormmatch.stellar.submit_booking_transaction", return_value=(7, "ab" * 32, "Waitlisted"))
     def test_submit_records_booking(self, submit):
         response = self.post("stellar_submit_booking", {"address": self.address, "signed_xdr": "SIGNED"})
         self.assertEqual(response.json()["redirect"], reverse("success"))
@@ -305,6 +305,35 @@ class StellarBookingViewTests(TestCase):
         self.assertEqual(booking.amount, self.dorm.price)
         self.assertEqual(booking.wallet_address, self.address)
         self.assertEqual(booking.reference_payment, "ABABAB")
+        self.assertEqual(booking.book_status, "Waitlisted")
+        self.dorm.refresh_from_db()
+        self.assertEqual(self.dorm.occupied_status, "Waiting")
+
+    def test_submit_that_fills_shared_room_approves_everyone(self):
+        # Bob is already waitlisted; Alice's booking fills the 2-bed room.
+        bob_booking = make_booking(make_user("bob"), self.dorm, status="Waitlisted")
+        with patch("dormmatch.stellar.submit_booking_transaction", return_value=(8, "cd" * 32, "Approved")):
+            self.post("stellar_submit_booking", {"address": self.address, "signed_xdr": "SIGNED"})
+
+        alice_booking = BookingStatus.objects.get(chain_booking_id=8)
+        bob_booking.refresh_from_db()
+        self.assertEqual(alice_booking.book_status, "Approved")
+        self.assertEqual(bob_booking.book_status, "Approved")
+        self.dorm.refresh_from_db()
+        self.assertEqual(self.dorm.occupied_status, "Yes")
+
+    def test_submit_for_solo_room_is_approved_immediately(self):
+        solo = make_dorm("Solo", 1, chain_dorm_id=1, price_xlm=Decimal("0.5"))
+        with patch("dormmatch.stellar.submit_booking_transaction", return_value=(9, "ef" * 32, "Approved")):
+            self.client.post(
+                reverse("stellar_submit_booking", args=[solo.pk]),
+                json.dumps({"address": self.address, "signed_xdr": "SIGNED"}),
+                content_type="application/json",
+            )
+
+        self.assertEqual(BookingStatus.objects.get(chain_booking_id=9).book_status, "Approved")
+        solo.refresh_from_db()
+        self.assertEqual(solo.occupied_status, "Yes")
 
     @patch("dormmatch.stellar.submit_booking_transaction", side_effect=stellar.StellarError("failed on-chain"))
     def test_submit_reports_failure(self, submit):

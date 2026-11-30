@@ -31,7 +31,9 @@ class DormAccommodationAdmin(admin.ModelAdmin):
 class BookingStatusAdmin(admin.ModelAdmin):
     list_display = ('book_id','booking_date', 'booking_time', 'user_id', 'dorm_id', 'amount', 'book_status', 'chain_booking_id')
     readonly_fields = ('chain_booking_id', 'wallet_address', 'tx_hash')
-    actions = ['approve_on_stellar', 'waitlist_on_stellar', 'decline_on_stellar']
+    # Approving and waitlisting happen automatically in the contract when a
+    # student books. Declining a Waitlisted booking is kept for moderation.
+    actions = ['decline_on_stellar']
 
     def _run_on_chain(self, request, queryset, contract_call, new_status):
         """Call the contract for each on-chain booking, then mirror the status in the database."""
@@ -52,17 +54,12 @@ class BookingStatusAdmin(admin.ModelAdmin):
                 booking.dorm_id.update_num_waitlist_occupied_status_shared()
             self.message_user(request, f"{booking} set to {new_status} on-chain.", messages.SUCCESS)
 
-    @admin.action(description="Approve on Stellar (solo rooms)")
-    def approve_on_stellar(self, request, queryset):
-        self._run_on_chain(request, queryset.filter(dorm_id__room_type='Solo'), stellar.approve_solo, 'Approved')
-
-    @admin.action(description="Waitlist on Stellar (shared rooms)")
-    def waitlist_on_stellar(self, request, queryset):
-        self._run_on_chain(request, queryset.filter(dorm_id__room_type='Shared'), stellar.waitlist, 'Waitlisted')
-
-    @admin.action(description="Decline and refund on Stellar")
+    @admin.action(description="Decline and refund on Stellar (waitlisted only)")
     def decline_on_stellar(self, request, queryset):
-        self._run_on_chain(request, queryset, stellar.decline, 'Declined')
+        skipped = queryset.exclude(book_status='Waitlisted')
+        for booking in skipped:
+            self.message_user(request, f"{booking} is {booking.book_status}; only Waitlisted bookings can be declined.", messages.WARNING)
+        self._run_on_chain(request, queryset.filter(book_status='Waitlisted'), stellar.decline, 'Declined')
 
 
 admin.site.register(DormAccommodation, DormAccommodationAdmin)
