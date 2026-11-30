@@ -163,22 +163,33 @@ def stellar_submit_booking(request, pk):
         return JsonResponse({'error': 'Missing wallet address or signed transaction.'}, status=400)
 
     try:
-        chain_booking_id, tx_hash = stellar.submit_booking_transaction(signed_xdr, address, dorm.chain_dorm_id)
+        chain_booking_id, tx_hash, chain_status = stellar.submit_booking_transaction(
+            signed_xdr, address, dorm.chain_dorm_id
+        )
     except stellar.StellarError as exc:
         logger.warning("Submitting Stellar booking failed: %s", exc)
         return JsonResponse({'error': str(exc)}, status=400)
 
+    # The contract decides the status. A shared booking is recorded as
+    # Waitlisted even if it filled the room: BookingStatus.save() then
+    # approves every waitlisted booking together, mirroring the contract.
+    book_status = 'Waitlisted' if dorm.room_type == 'Shared' else chain_status
     booking, _ = BookingStatus.objects.get_or_create(
         chain_booking_id=chain_booking_id,
         defaults={
             'user_id': request.user,
             'dorm_id': dorm,
             'amount': dorm.price,
+            'book_status': book_status,
             'reference_payment': tx_hash[:6].upper(),
             'wallet_address': address,
             'tx_hash': tx_hash,
         },
     )
-    messages.success(request, "Payment received on Stellar! Your booking is under review.")
+    booking.refresh_from_db()
+    if booking.book_status == 'Approved':
+        messages.success(request, "Payment received on Stellar! Your booking is approved.")
+    else:
+        messages.success(request, "Payment received on Stellar! You're on the waitlist until the room fills.")
     return JsonResponse({'redirect': reverse('success'), 'tx_hash': tx_hash})
 

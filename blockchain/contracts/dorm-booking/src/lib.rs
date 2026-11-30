@@ -1,13 +1,16 @@
 //! DormMatch booking escrow on Stellar (Soroban).
 //!
-//! Mirrors the booking rules of the Django app (`dormmatch/models.py`):
-//! - Solo rooms have a capacity of 1 and are approved directly by the admin.
-//! - Shared rooms collect waitlisted residents; once the waitlist reaches the
-//!   room's capacity, every waitlisted booking is approved together.
+//! Booking rules are fully automated; no admin step is needed to approve:
+//! - Solo rooms have a capacity of 1. Booking one approves it immediately and
+//!   releases the payment to the treasury.
+//! - Shared rooms collect waitlisted residents, whose payments stay in escrow.
+//!   The booking that fills the room approves every waitlisted booking together
+//!   and releases all their payments.
+//! - A student can cancel a Waitlisted booking for a refund. The admin can
+//!   decline a Waitlisted booking (moderation), which also refunds it.
+//!   Approved bookings are final.
 //!
-//! Payments are made in a Stellar token (e.g. the native XLM asset contract or
-//! USDC) and held in escrow by this contract until a booking is approved
-//! (released to the treasury) or declined/cancelled (refunded to the student).
+//! Payments are made in the native XLM Stellar asset contract.
 #![no_std]
 
 use soroban_sdk::{
@@ -37,7 +40,6 @@ pub enum OccupiedStatus {
 #[contracttype]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BookingStatus {
-    Verify,
     Waitlisted,
     Approved,
     Declined,
@@ -206,11 +208,14 @@ impl DormMatchBooking {
     // Student: booking
     // ------------------------------------------------------------------
 
-    /// Request a booking by paying the dorm price into escrow.
+    /// Book a dorm by paying its price into escrow.
+    ///
+    /// Solo: approved at once, payment released to the treasury.
+    /// Shared: waitlisted; the booking that fills the room approves all.
     pub fn book(env: Env, student: Address, dorm_id: u32) -> u64 {
         student.require_auth();
 
-        let dorm = load_dorm(&env, dorm_id);
+        let mut dorm = load_dorm(&env, dorm_id);
         if !dorm.active {
             panic_with_error!(&env, Error::DormInactive);
         }
@@ -227,112 +232,62 @@ impl DormMatchBooking {
         env.storage().instance().set(&DataKey::BookingCount, &booking_id);
         bump_instance(&env);
 
-        let booking = Booking {
+        let mut booking = Booking {
             dorm_id,
             student: student.clone(),
             amount: dorm.price,
-            status: BookingStatus::Verify,
+            status: BookingStatus::Waitlisted,
             created_at: env.ledger().timestamp(),
         };
+        // Save and index the booking first so the fill loop below sees it.
         save_booking(&env, booking_id, &booking);
         push_id(&env, DataKey::DormBookings(dorm_id), booking_id);
         push_id(&env, DataKey::StudentBookings(student.clone()), booking_id);
-
         BookingRequested { booking_id, dorm_id, student, amount: dorm.price }.publish(&env);
+
+        match dorm.room_type {
+            RoomType::Solo => {
+                dorm.approved = 1;
+                set_occupied(&env, dorm_id, &mut dorm, OccupiedStatus::Yes);
+                set_status(&env, booking_id, &mut booking, BookingStatus::Approved);
+                release(&env, booking_id, &mut booking);
+            }
+            RoomType::Shared => {
+                set_status(&env, booking_id, &mut booking, BookingStatus::Waitlisted);
+                dorm.waitlisted += 1;
+                if dorm.waitlisted == dorm.capacity {
+                    approve_waitlist(&env, dorm_id, &mut dorm);
+                } else {
+                    set_occupied(&env, dorm_id, &mut dorm, OccupiedStatus::Waiting);
+                }
+            }
+        }
+        save_dorm(&env, dorm_id, &dorm);
         booking_id
     }
 
-    /// Cancel a booking the admin has not verified yet. Refunds the student.
+    /// Cancel a Waitlisted booking. Frees the bed and refunds the student.
+    /// Approved bookings are final and cannot be cancelled.
     pub fn cancel(env: Env, student: Address, booking_id: u64) {
         student.require_auth();
         let mut booking = load_booking(&env, booking_id);
         if booking.student != student {
             panic_with_error!(&env, Error::NotStudent);
         }
-        if booking.status != BookingStatus::Verify {
-            panic_with_error!(&env, Error::InvalidStatus);
-        }
+        leave_waitlist(&env, &booking);
         set_status(&env, booking_id, &mut booking, BookingStatus::Cancelled);
         refund(&env, booking_id, &mut booking);
     }
 
     // ------------------------------------------------------------------
-    // Admin: verification
+    // Admin: moderation
     // ------------------------------------------------------------------
 
-    /// Approve a Solo booking. Releases the payment and marks the dorm occupied.
-    pub fn approve_solo(env: Env, booking_id: u64) {
-        require_admin(&env);
-        let mut booking = load_booking(&env, booking_id);
-        let mut dorm = load_dorm(&env, booking.dorm_id);
-        if dorm.room_type != RoomType::Solo || booking.status != BookingStatus::Verify {
-            panic_with_error!(&env, Error::InvalidStatus);
-        }
-        if dorm.approved >= dorm.capacity {
-            panic_with_error!(&env, Error::DormFull);
-        }
-
-        dorm.approved = 1;
-        set_occupied(&env, booking.dorm_id, &mut dorm, OccupiedStatus::Yes);
-        save_dorm(&env, booking.dorm_id, &dorm);
-
-        set_status(&env, booking_id, &mut booking, BookingStatus::Approved);
-        release(&env, booking_id, &mut booking);
-    }
-
-    /// Move a verified Shared booking onto the waitlist. When the waitlist
-    /// reaches capacity, all waitlisted bookings are approved and paid out.
-    pub fn waitlist(env: Env, booking_id: u64) {
-        require_admin(&env);
-        let mut booking = load_booking(&env, booking_id);
-        let dorm_id = booking.dorm_id;
-        let mut dorm = load_dorm(&env, dorm_id);
-        if dorm.room_type != RoomType::Shared || booking.status != BookingStatus::Verify {
-            panic_with_error!(&env, Error::InvalidStatus);
-        }
-        if dorm.waitlisted >= dorm.capacity {
-            panic_with_error!(&env, Error::DormFull);
-        }
-
-        set_status(&env, booking_id, &mut booking, BookingStatus::Waitlisted);
-        dorm.waitlisted += 1;
-
-        if dorm.waitlisted == dorm.capacity {
-            set_occupied(&env, dorm_id, &mut dorm, OccupiedStatus::Yes);
-            let ids: Vec<u64> = env
-                .storage()
-                .persistent()
-                .get(&DataKey::DormBookings(dorm_id))
-                .unwrap_or(Vec::new(&env));
-            for id in ids.iter() {
-                let mut b = load_booking(&env, id);
-                if b.status == BookingStatus::Waitlisted {
-                    dorm.approved += 1;
-                    set_status(&env, id, &mut b, BookingStatus::Approved);
-                    release(&env, id, &mut b);
-                }
-            }
-        } else {
-            set_occupied(&env, dorm_id, &mut dorm, OccupiedStatus::Waiting);
-        }
-        save_dorm(&env, dorm_id, &dorm);
-    }
-
-    /// Decline a booking that has not been approved yet. Refunds the student.
+    /// Decline a Waitlisted booking (moderation only). Refunds the student.
     pub fn decline(env: Env, booking_id: u64) {
         require_admin(&env);
         let mut booking = load_booking(&env, booking_id);
-        match booking.status {
-            BookingStatus::Verify => {}
-            BookingStatus::Waitlisted => {
-                let mut dorm = load_dorm(&env, booking.dorm_id);
-                dorm.waitlisted -= 1;
-                let status = if dorm.waitlisted == 0 { OccupiedStatus::No } else { OccupiedStatus::Waiting };
-                set_occupied(&env, booking.dorm_id, &mut dorm, status);
-                save_dorm(&env, booking.dorm_id, &dorm);
-            }
-            _ => panic_with_error!(&env, Error::InvalidStatus),
-        }
+        leave_waitlist(&env, &booking);
         set_status(&env, booking_id, &mut booking, BookingStatus::Declined);
         refund(&env, booking_id, &mut booking);
     }
@@ -395,7 +350,7 @@ impl DormMatchBooking {
         Self::get_student_bookings(env.clone(), student).iter().any(|id| {
             let b = load_booking(&env, id);
             b.dorm_id == dorm_id
-                && matches!(b.status, BookingStatus::Verify | BookingStatus::Waitlisted | BookingStatus::Approved)
+                && matches!(b.status, BookingStatus::Waitlisted | BookingStatus::Approved)
         })
     }
 }
@@ -462,6 +417,34 @@ fn set_occupied(env: &Env, dorm_id: u32, dorm: &mut Dorm, status: OccupiedStatus
         dorm.occupied = status;
         DormStatusChanged { dorm_id, status }.publish(env);
     }
+}
+
+/// The shared room is full: approve every Waitlisted booking and release
+/// their payments. The caller saves `dorm` afterwards.
+fn approve_waitlist(env: &Env, dorm_id: u32, dorm: &mut Dorm) {
+    set_occupied(env, dorm_id, dorm, OccupiedStatus::Yes);
+    let ids: Vec<u64> = env.storage().persistent().get(&DataKey::DormBookings(dorm_id)).unwrap_or(Vec::new(env));
+    for id in ids.iter() {
+        let mut b = load_booking(env, id);
+        if b.status == BookingStatus::Waitlisted {
+            dorm.approved += 1;
+            set_status(env, id, &mut b, BookingStatus::Approved);
+            release(env, id, &mut b);
+        }
+    }
+}
+
+/// Take a Waitlisted booking off its dorm's waitlist (cancel or decline).
+/// Panics with InvalidStatus for any other status.
+fn leave_waitlist(env: &Env, booking: &Booking) {
+    if booking.status != BookingStatus::Waitlisted {
+        panic_with_error!(env, Error::InvalidStatus);
+    }
+    let mut dorm = load_dorm(env, booking.dorm_id);
+    dorm.waitlisted -= 1;
+    let status = if dorm.waitlisted == 0 { OccupiedStatus::No } else { OccupiedStatus::Waiting };
+    set_occupied(env, booking.dorm_id, &mut dorm, status);
+    save_dorm(env, booking.dorm_id, &dorm);
 }
 
 fn release(env: &Env, booking_id: u64, booking: &mut Booking) {

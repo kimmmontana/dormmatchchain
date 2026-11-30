@@ -2,8 +2,9 @@
 
 Students pay from their own Stellar wallet: the server builds an unsigned
 `book` transaction, the browser signs it with Freighter, and the server
-submits it and confirms the booking on-chain. Admin actions (approve,
-waitlist, decline, list dorm) are signed with STELLAR_ADMIN_SECRET.
+submits it and confirms the booking on-chain. The contract approves or
+waitlists the booking by itself. Admin actions (list dorm, decline as
+moderation) are signed with STELLAR_ADMIN_SECRET.
 """
 import time
 from decimal import Decimal
@@ -15,7 +16,7 @@ from stellar_sdk.contract import ContractClient
 from stellar_sdk.soroban_rpc import GetTransactionStatus, SendTransactionStatus
 
 STROOPS_PER_XLM = Decimal("10000000")
-OPEN_STATUSES = ("Verify", "Waitlisted", "Approved")
+OPEN_STATUSES = ("Waitlisted", "Approved")
 
 
 class StellarError(Exception):
@@ -130,7 +131,11 @@ def _check_booking_envelope(envelope, student_address, chain_dorm_id):
 
 
 def submit_booking_transaction(signed_xdr, student_address, chain_dorm_id, timeout=60):
-    """Submit a wallet-signed `book` transaction and return (chain_booking_id, tx_hash)."""
+    """Submit a wallet-signed `book` transaction.
+
+    Returns (chain_booking_id, tx_hash, status), where status is the booking's
+    on-chain status right after the call: "Approved" or "Waitlisted".
+    """
     try:
         envelope = TransactionEnvelope.from_xdr(signed_xdr, settings.STELLAR_NETWORK_PASSPHRASE)
     except Exception as exc:
@@ -158,7 +163,7 @@ def submit_booking_transaction(signed_xdr, student_address, chain_dorm_id, timeo
     for chain_booking_id in reversed(get_student_bookings(student_address)):
         booking = get_booking(chain_booking_id)
         if booking["dorm_id"] == chain_dorm_id and booking["status"] in OPEN_STATUSES:
-            return chain_booking_id, sent.hash
+            return chain_booking_id, sent.hash, booking["status"]
     raise StellarError("The booking was not found on-chain.")
 
 
@@ -181,13 +186,6 @@ def list_dorm(dorm):
     )
 
 
-def approve_solo(chain_booking_id):
-    _admin_call("approve_solo", [scval.to_uint64(chain_booking_id)])
-
-
-def waitlist(chain_booking_id):
-    _admin_call("waitlist", [scval.to_uint64(chain_booking_id)])
-
-
 def decline(chain_booking_id):
+    """Moderation: decline a Waitlisted booking and refund the student."""
     _admin_call("decline", [scval.to_uint64(chain_booking_id)])

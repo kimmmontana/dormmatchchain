@@ -68,10 +68,10 @@ Finding student housing and compatible roommates is often slow and uncertain. **
 - **Solo dorms.** Browse available single-occupancy rooms and book them directly.
 - **Shared dorms with waitlisting.** Join a shared room's waitlist. When the waitlist reaches the room's capacity, every waitlisted booking is approved automatically.
 - **Payment verification.** Students submit a payment reference (via QR code payment) and the admin verifies it.
-- **Booking status tracking.** Students see each booking's state: *Verify → Waitlisted → Approved / Declined*.
+- **Booking status tracking.** Students see each booking's state: *Waitlisted → Approved*, or *Cancelled / Declined* with a refund.
 - **Admin dashboard.** Built on the Django admin, with validation rules that enforce room capacity and room-type constraints.
-- **Stellar wallet payments.** Students pay in XLM from their [Freighter](https://www.freighter.app/) wallet. The payment is held in escrow by a Soroban smart contract until the booking is approved or refunded.
-- **On-chain admin actions.** Admins list dorms on-chain and approve, waitlist, or decline (refund) bookings through the contract, right from the Django admin.
+- **Stellar wallet payments.** Students pay in XLM from their [Freighter](https://www.freighter.app/) wallet. A Soroban smart contract approves the booking by itself: solo rooms instantly, shared rooms once they fill. Until then the payment is held in escrow.
+- **On-chain admin actions.** Admins list dorms on-chain and can decline (refund) a waitlisted booking as moderation, right from the Django admin.
 - **Demo data.** One command loads sample dorms, students, and bookings.
 
 ## Tech Stack
@@ -194,22 +194,25 @@ Open http://127.0.0.1:8000 for the site and http://127.0.0.1:8000/admin for the 
 ## Booking Workflow
 
 ```
-             ┌──────────┐
- Student ──▶ │  Verify  │  (booking submitted with payment reference)
-             └────┬─────┘
-                  │ admin reviews payment
-       ┌──────────┼───────────────┐
-       ▼          ▼               ▼
-  Solo room   Shared room      Declined
-  Approved    Waitlisted
+ Student pays with Stellar (book)
                   │
-                  │ waitlist count == room capacity
-                  ▼
-           All waitlisted → Approved, dorm marked occupied
+       ┌──────────┴───────────┐
+       ▼                      ▼
+  Solo room              Shared room
+  Approved instantly     Waitlisted (payment in escrow)
+  payment released            │            │
+                              │            └─▶ student cancels → Cancelled, refunded
+                              │                admin declines  → Declined, refunded
+                              │ waitlist count == room capacity
+                              ▼
+               All waitlisted → Approved, payments released,
+               dorm marked occupied
 ```
 
-- **Solo rooms** always have a capacity of 1. Approval marks the dorm as occupied.
-- **Shared rooms** cannot be approved directly. They move to *Waiting* while the waitlist fills, then to *occupied* once it reaches capacity.
+There is no admin approval step: the smart contract decides. Approved bookings are final.
+
+- **Solo rooms** always have a capacity of 1. Booking one approves it and marks the dorm as occupied.
+- **Shared rooms** cannot be approved one by one. They move to *Waiting* while the waitlist fills, then to *occupied* once it reaches capacity.
 - Deleting a shared-room booking moves approved residents back to *Waitlisted* and recalculates availability.
 
 ## Smart Contract (Stellar / Soroban)
@@ -219,12 +222,11 @@ The `blockchain/` folder contains **`DormMatchBooking`**, a Soroban smart contra
 ### How it works
 
 1. The **admin** lists dorms with a room type, capacity, and price.
-2. A **student** calls `book`. The contract transfers the dorm price from the student into escrow, using any Stellar asset contract (native XLM, USDC, etc.).
-3. The **admin** verifies the booking:
-   - `approve_solo` approves a solo booking and releases the payment to the treasury.
-   - `waitlist` moves a shared booking onto the waitlist. When the waitlist reaches capacity, every waitlisted booking is approved and paid out.
-   - `decline` refunds the student.
-4. A student can `cancel` a booking that hasn't been verified yet and get a full refund.
+2. A **student** calls `book`. The contract transfers the dorm price (native XLM) from the student into escrow, then settles it automatically:
+   - **Solo room:** the booking is approved and the payment released to the treasury at once.
+   - **Shared room:** the booking is waitlisted. The booking that fills the room approves every waitlisted booking and releases all their payments in the same transaction.
+3. A student can `cancel` a **waitlisted** booking and get a full refund. Approved bookings are final.
+4. The **admin** can `decline` a waitlisted booking as moderation, which also refunds the student. No normal flow depends on it.
 
 ### Contract interface
 
@@ -233,11 +235,9 @@ The `blockchain/` folder contains **`DormMatchBooking`**, a Soroban smart contra
 | `__constructor(admin, token, treasury)`                   | deploy  | Sets the admin, payment token, and treasury  |
 | `list_dorm(name, location, room_type, capacity, price)`   | admin   | Adds a dorm and returns its ID               |
 | `update_dorm(dorm_id, price, active)`                     | admin   | Changes the price or availability            |
-| `book(student, dorm_id)`                                  | student | Pays into escrow and returns a booking ID    |
-| `cancel(student, booking_id)`                             | student | Refunds a booking that is still unverified   |
-| `approve_solo(booking_id)`                                | admin   | Approves a solo booking and releases payment |
-| `waitlist(booking_id)`                                    | admin   | Waitlists a shared booking                   |
-| `decline(booking_id)`                                     | admin   | Declines and refunds a booking               |
+| `book(student, dorm_id)`                                  | student | Pays, then approves (solo) or waitlists (shared); returns a booking ID |
+| `cancel(student, booking_id)`                             | student | Refunds a waitlisted booking                 |
+| `decline(booking_id)`                                     | admin   | Declines and refunds a waitlisted booking (moderation) |
 | `set_admin(addr)` / `set_treasury(addr)`                  | admin   | Updates configuration                        |
 | `get_dorm`, `get_booking`, `get_dorm_bookings`, `get_student_bookings`, `has_open_booking` | anyone | Read-only views |
 
@@ -262,37 +262,37 @@ The server only submits the exact `book` call it prepared, for the same contract
 **To enable it**, set these in `.env`:
 
 ```bash
-STELLAR_CONTRACT_ID=CB3PBY7GGWEZFD35YSKUT65NSDYE3AVM7C5OCFXELOY6NJKHDUGMR2FQ
-STELLAR_ADMIN_SECRET=S...   # contract admin key, for the admin actions
+STELLAR_CONTRACT_ID=CA3ICHL4GTVZDLYBMLC6Q4PBS2ZEXIZGQ4GLSSIZ3GE4DFH62BCVADUE
+STELLAR_ADMIN_SECRET=S...   # contract admin key, for the admin actions (listing, declining)
 ```
 
 Then give a dorm a **price in XLM** and an **on-chain dorm ID** in the Django admin, or select it and run **List selected dorms on Stellar**. Its booking page will show a **Connect Freighter & Pay** button. Students need the [Freighter](https://www.freighter.app/) extension set to *Testnet* and a funded account (use the Friendbot in Freighter).
 
 **Admin actions** on bookings paid with Stellar:
 
-| Action                              | Contract call  | Effect                                                 |
-| ----------------------------------- | -------------- | ------------------------------------------------------ |
-| Approve on Stellar (solo rooms)     | `approve_solo` | Releases the payment to the treasury                   |
-| Waitlist on Stellar (shared rooms)  | `waitlist`     | Approves and pays out everyone once the room is full   |
-| Decline and refund on Stellar       | `decline`      | Refunds the student's XLM                              |
+| Action                                         | Contract call | Effect                                       |
+| ---------------------------------------------- | ------------- | -------------------------------------------- |
+| Decline and refund on Stellar (waitlisted only) | `decline`     | Refunds the student's XLM and frees the bed  |
+
+Approving and waitlisting need no admin action: the contract does both when the student books.
 
 ### 🚀 Live Deployment (Stellar Testnet)
 
 | Item              | Value |
 | ----------------- | ----- |
-| **Contract ID**   | [`CB3PBY7GGWEZFD35YSKUT65NSDYE3AVM7C5OCFXELOY6NJKHDUGMR2FQ`](https://stellar.expert/explorer/testnet/contract/CB3PBY7GGWEZFD35YSKUT65NSDYE3AVM7C5OCFXELOY6NJKHDUGMR2FQ) |
+| **Contract ID**   | [`CA3ICHL4GTVZDLYBMLC6Q4PBS2ZEXIZGQ4GLSSIZ3GE4DFH62BCVADUE`](https://stellar.expert/explorer/testnet/contract/CA3ICHL4GTVZDLYBMLC6Q4PBS2ZEXIZGQ4GLSSIZ3GE4DFH62BCVADUE) |
 | Network           | Stellar Testnet (`Test SDF Network ; September 2015`) |
 | Payment token     | Native XLM (`CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC`) |
-| Admin / Treasury  | `GC33NJWRCPOL47LS3TGVY3OAI3E3WDWFVMP3PRMTLSMCQ3GC6HTRZVI7` |
-| Deploy transaction| [`a949f50f…1705b`](https://stellar.expert/explorer/testnet/tx/a949f50fc4361342edb8af6cfb061b8b7fe0fdc981cbb75ee18a7fe26891705b) |
-| Explore & invoke  | [Stellar Lab](https://lab.stellar.org/r/testnet/contract/CB3PBY7GGWEZFD35YSKUT65NSDYE3AVM7C5OCFXELOY6NJKHDUGMR2FQ) |
+| Admin / Treasury  | `GAMQ46K2HEBNQBUJFLPK7QKJM6B6ZCEVGQQPZFTMFIXPNRNKLPOJEFQG` |
+| Deploy transaction| [`ffa223c7…e0225`](https://stellar.expert/explorer/testnet/tx/ffa223c7312fa8adbc0aa48676598178dd3b40fa621f82723330b81f822e0225) |
+| Explore & invoke  | [Stellar Lab](https://lab.stellar.org/r/testnet/contract/CA3ICHL4GTVZDLYBMLC6Q4PBS2ZEXIZGQ4GLSSIZ3GE4DFH62BCVADUE) |
 
 Two sample dorms are listed on-chain: **#1 Class A Solo** (Manila) and **#2 Class B Shared** (Quezon City, capacity 2), each priced at 0.5 XLM. Full deployment details are in [`blockchain/deployments/testnet.json`](blockchain/deployments/testnet.json).
 
 Read a dorm from the live contract:
 
 ```bash
-stellar contract invoke --id CB3PBY7GGWEZFD35YSKUT65NSDYE3AVM7C5OCFXELOY6NJKHDUGMR2FQ \
+stellar contract invoke --id CA3ICHL4GTVZDLYBMLC6Q4PBS2ZEXIZGQ4GLSSIZ3GE4DFH62BCVADUE \
   --network testnet --source <YOUR_IDENTITY> --send=no -- get_dorm --dorm_id 2
 ```
 

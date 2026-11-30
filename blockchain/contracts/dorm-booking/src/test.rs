@@ -20,6 +20,7 @@ struct Setup<'a> {
     treasury: Address,
     alice: Address,
     bob: Address,
+    carol: Address,
     solo: u32,
     shared: u32,
 }
@@ -32,12 +33,14 @@ fn setup<'a>() -> Setup<'a> {
     let treasury = Address::generate(&env);
     let alice = Address::generate(&env);
     let bob = Address::generate(&env);
+    let carol = Address::generate(&env);
 
     let sac = env.register_stellar_asset_contract_v2(admin.clone());
     let token = TokenClient::new(&env, &sac.address());
     let minter = StellarAssetClient::new(&env, &sac.address());
     minter.mint(&alice, &(PRICE * 10));
     minter.mint(&bob, &(PRICE * 10));
+    minter.mint(&carol, &(PRICE * 10));
 
     let contract_id = env.register(DormMatchBooking, (&admin, &sac.address(), &treasury));
     let client = DormMatchBookingClient::new(&env, &contract_id);
@@ -57,7 +60,7 @@ fn setup<'a>() -> Setup<'a> {
         &PRICE,
     );
 
-    Setup { env, client, token, treasury, alice, bob, solo, shared }
+    Setup { env, client, token, treasury, alice, bob, carol, solo, shared }
 }
 
 #[test]
@@ -83,91 +86,185 @@ fn rejects_solo_dorm_with_capacity_other_than_one() {
     assert_eq!(res, Err(Ok(contract_error(Error::InvalidCapacity))));
 }
 
+// ---------------------------------------------------------------------
+// Solo rooms: approved instantly, no admin step
+// ---------------------------------------------------------------------
+
 #[test]
-fn booking_holds_payment_in_escrow() {
+fn solo_booking_is_approved_and_paid_out_immediately() {
     let s = setup();
     let id = s.client.book(&s.alice, &s.solo);
-    assert_eq!(s.token.balance(&s.client.address), PRICE);
+
+    let booking = s.client.get_booking(&id);
+    assert_eq!(booking.status, BookingStatus::Approved);
+    assert_eq!(booking.amount, 0); // released, nothing left in escrow
     assert_eq!(s.token.balance(&s.alice), PRICE * 9);
-    assert_eq!(s.client.get_booking(&id).status, BookingStatus::Verify);
+    assert_eq!(s.token.balance(&s.treasury), PRICE);
+    assert_eq!(s.token.balance(&s.client.address), 0);
+
+    let dorm = s.client.get_dorm(&s.solo);
+    assert_eq!(dorm.approved, 1);
+    assert_eq!(dorm.occupied, OccupiedStatus::Yes);
+}
+
+#[test]
+fn full_solo_room_rejects_new_bookings() {
+    let s = setup();
+    s.client.book(&s.alice, &s.solo);
+    assert_eq!(s.client.try_book(&s.bob, &s.solo), Err(Ok(contract_error(Error::DormFull))));
+}
+
+#[test]
+fn approved_booking_cannot_be_cancelled() {
+    let s = setup();
+    let id = s.client.book(&s.alice, &s.solo);
+    assert_eq!(s.client.try_cancel(&s.alice, &id), Err(Ok(contract_error(Error::InvalidStatus))));
+    assert_eq!(s.token.balance(&s.treasury), PRICE);
+}
+
+#[test]
+fn approved_booking_cannot_be_declined() {
+    let s = setup();
+    let id = s.client.book(&s.alice, &s.solo);
+    assert_eq!(s.client.try_decline(&id), Err(Ok(contract_error(Error::InvalidStatus))));
+}
+
+// ---------------------------------------------------------------------
+// Shared rooms: waitlist in escrow, approve all when full
+// ---------------------------------------------------------------------
+
+#[test]
+fn first_shared_booking_is_waitlisted_in_escrow() {
+    let s = setup();
+    let id = s.client.book(&s.alice, &s.shared);
+
+    let booking = s.client.get_booking(&id);
+    assert_eq!(booking.status, BookingStatus::Waitlisted);
+    assert_eq!(booking.amount, PRICE);
+    assert_eq!(s.token.balance(&s.client.address), PRICE);
+    assert_eq!(s.token.balance(&s.treasury), 0);
+
+    let dorm = s.client.get_dorm(&s.shared);
+    assert_eq!(dorm.waitlisted, 1);
+    assert_eq!(dorm.approved, 0);
+    assert_eq!(dorm.occupied, OccupiedStatus::Waiting);
+}
+
+#[test]
+fn filling_shared_room_approves_everyone_and_releases_payments() {
+    let s = setup();
+    let a = s.client.book(&s.alice, &s.shared);
+    let b = s.client.book(&s.bob, &s.shared);
+
+    assert_eq!(s.client.get_booking(&a).status, BookingStatus::Approved);
+    assert_eq!(s.client.get_booking(&b).status, BookingStatus::Approved);
+    assert_eq!(s.token.balance(&s.treasury), PRICE * 2);
+    assert_eq!(s.token.balance(&s.client.address), 0);
+
+    let dorm = s.client.get_dorm(&s.shared);
+    assert_eq!(dorm.waitlisted, 2);
+    assert_eq!(dorm.approved, 2);
+    assert_eq!(dorm.occupied, OccupiedStatus::Yes);
+}
+
+#[test]
+fn full_shared_room_rejects_new_bookings() {
+    let s = setup();
+    s.client.book(&s.alice, &s.shared);
+    s.client.book(&s.bob, &s.shared);
+    assert_eq!(s.client.try_book(&s.carol, &s.shared), Err(Ok(contract_error(Error::DormFull))));
 }
 
 #[test]
 fn rejects_second_open_booking_for_same_dorm() {
     let s = setup();
-    s.client.book(&s.alice, &s.solo);
-    assert_eq!(s.client.try_book(&s.alice, &s.solo), Err(Ok(contract_error(Error::AlreadyBooked))));
+    s.client.book(&s.alice, &s.shared);
+    assert_eq!(s.client.try_book(&s.alice, &s.shared), Err(Ok(contract_error(Error::AlreadyBooked))));
+}
+
+// ---------------------------------------------------------------------
+// Cancel (student) and decline (admin moderation) from Waitlisted
+// ---------------------------------------------------------------------
+
+#[test]
+fn student_can_cancel_waitlisted_booking_for_refund() {
+    let s = setup();
+    let id = s.client.book(&s.alice, &s.shared);
+    s.client.cancel(&s.alice, &id);
+
+    let booking = s.client.get_booking(&id);
+    assert_eq!(booking.status, BookingStatus::Cancelled);
+    assert_eq!(booking.amount, 0);
+    assert_eq!(s.token.balance(&s.alice), PRICE * 10);
+    assert_eq!(s.token.balance(&s.client.address), 0);
+
+    let dorm = s.client.get_dorm(&s.shared);
+    assert_eq!(dorm.waitlisted, 0);
+    assert_eq!(dorm.occupied, OccupiedStatus::No);
 }
 
 #[test]
-fn student_can_cancel_and_get_refund() {
-    let s = setup();
-    let id = s.client.book(&s.alice, &s.solo);
-    s.client.cancel(&s.alice, &id);
-    assert_eq!(s.token.balance(&s.alice), PRICE * 10);
-    assert_eq!(s.client.get_booking(&id).status, BookingStatus::Cancelled);
+fn cancel_keeps_room_waiting_when_others_remain() {
+    let mut s = setup();
+    // A 3-bed room so two bookings don't fill it.
+    let big = s.client.list_dorm(
+        &String::from_str(&s.env, "Class C Shared"),
+        &String::from_str(&s.env, "Makati"),
+        &RoomType::Shared,
+        &3,
+        &PRICE,
+    );
+    s.shared = big;
+    let a = s.client.book(&s.alice, &s.shared);
+    s.client.book(&s.bob, &s.shared);
+    s.client.cancel(&s.alice, &a);
+
+    let dorm = s.client.get_dorm(&s.shared);
+    assert_eq!(dorm.waitlisted, 1);
+    assert_eq!(dorm.occupied, OccupiedStatus::Waiting);
 }
 
 #[test]
 fn only_booking_owner_can_cancel() {
     let s = setup();
-    let id = s.client.book(&s.alice, &s.solo);
+    let id = s.client.book(&s.alice, &s.shared);
     assert_eq!(s.client.try_cancel(&s.bob, &id), Err(Ok(contract_error(Error::NotStudent))));
 }
 
 #[test]
-fn solo_approval_releases_payment_and_fills_dorm() {
+fn student_can_rebook_after_cancelling() {
     let s = setup();
-    let id = s.client.book(&s.alice, &s.solo);
-    s.client.approve_solo(&id);
+    let first = s.client.book(&s.alice, &s.shared);
+    s.client.cancel(&s.alice, &first);
+    let second = s.client.book(&s.alice, &s.shared);
 
-    assert_eq!(s.token.balance(&s.treasury), PRICE);
-    assert_eq!(s.token.balance(&s.client.address), 0);
-    assert_eq!(s.client.get_dorm(&s.solo).occupied, OccupiedStatus::Yes);
-    assert_eq!(s.client.try_book(&s.bob, &s.solo), Err(Ok(contract_error(Error::DormFull))));
+    assert_ne!(first, second);
+    assert_eq!(s.client.get_booking(&second).status, BookingStatus::Waitlisted);
+    assert_eq!(s.client.get_dorm(&s.shared).waitlisted, 1);
 }
 
 #[test]
-fn solo_booking_cannot_be_waitlisted() {
-    let s = setup();
-    let id = s.client.book(&s.alice, &s.solo);
-    assert_eq!(s.client.try_waitlist(&id), Err(Ok(contract_error(Error::InvalidStatus))));
-}
-
-#[test]
-fn shared_room_approves_all_once_capacity_reached() {
+fn cancelled_seat_is_freed_for_someone_else() {
     let s = setup();
     let a = s.client.book(&s.alice, &s.shared);
-    let b = s.client.book(&s.bob, &s.shared);
+    s.client.cancel(&s.alice, &a);
+    s.client.book(&s.bob, &s.shared);
+    s.client.book(&s.carol, &s.shared); // fills the room
 
-    s.client.waitlist(&a);
-    assert_eq!(s.client.get_dorm(&s.shared).occupied, OccupiedStatus::Waiting);
-    assert_eq!(s.client.get_booking(&a).status, BookingStatus::Waitlisted);
-    assert_eq!(s.token.balance(&s.treasury), 0);
-
-    s.client.waitlist(&b);
-    let dorm = s.client.get_dorm(&s.shared);
-    assert_eq!(dorm.occupied, OccupiedStatus::Yes);
-    assert_eq!(dorm.approved, 2);
-    assert_eq!(s.client.get_booking(&a).status, BookingStatus::Approved);
-    assert_eq!(s.client.get_booking(&b).status, BookingStatus::Approved);
+    assert_eq!(s.client.get_booking(&a).status, BookingStatus::Cancelled);
+    assert_eq!(s.client.get_dorm(&s.shared).approved, 2);
+    // Only Bob and Carol were paid out; Alice was refunded.
     assert_eq!(s.token.balance(&s.treasury), PRICE * 2);
+    assert_eq!(s.token.balance(&s.alice), PRICE * 10);
 }
 
 #[test]
-fn shared_booking_cannot_be_approved_directly() {
+fn admin_decline_refunds_waitlisted_booking_and_reopens_dorm() {
     let s = setup();
     let id = s.client.book(&s.alice, &s.shared);
-    assert_eq!(s.client.try_approve_solo(&id), Err(Ok(contract_error(Error::InvalidStatus))));
-}
-
-#[test]
-fn declining_waitlisted_booking_refunds_and_reopens_dorm() {
-    let s = setup();
-    let id = s.client.book(&s.alice, &s.shared);
-    s.client.waitlist(&id);
     s.client.decline(&id);
 
+    assert_eq!(s.client.get_booking(&id).status, BookingStatus::Declined);
     assert_eq!(s.token.balance(&s.alice), PRICE * 10);
     let dorm = s.client.get_dorm(&s.shared);
     assert_eq!(dorm.waitlisted, 0);
