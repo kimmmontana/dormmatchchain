@@ -21,12 +21,14 @@
   - [CustomUser](#customuser)
   - [CustomerProfile](#customerprofile)
   - [RoommatePreference](#roommatepreference)
+  - [WalletChallenge](#walletchallenge)
   - [LandOwner](#landowner)
   - [Dormitory](#dormitory)
   - [DormitoryImage](#dormitoryimage)
   - [Booking](#booking)
   - [StellarTransaction](#stellartransaction)
 - [Booking and payment flow](#booking-and-payment-flow)
+- [Wallet binding](#wallet-binding)
 - [Roommate matching](#roommate-matching)
 - [Smart contract changes](#smart-contract-changes)
 - [Migration plan](#migration-plan)
@@ -51,6 +53,10 @@
 | 10 | **Roommate matching is opt-in and calculated on the fly.** Scores are never stored. | Avoids stale scores and keeps personal lifestyle data minimal. |
 | 11 | **No personal data on-chain.** Only wallet addresses go to Stellar. | Privacy. |
 | 12 | **Money uses `DecimalField(max_digits=20, decimal_places=7)`.** | XLM has 7 decimal places (stroops). Never use floats for money. |
+| 13 | **A `ForPayment` hold with a locked quote** comes before the on-chain payment: 10 minutes, bed reserved, XLM price fixed. | Stops two students racing for the last bed in the UI, and gives the student a clear, fixed price while they sign. |
+| 14 | **`Refunded` is not a booking status.** Refunds are `StellarTransaction` rows; the booking says why it ended (`Cancelled` or `Declined`). | Avoids duplicating the ledger and keeps the reason visible. |
+| 15 | **Wallets are bound by a signed one-time challenge** before any booking. | A public key from the browser proves nothing; the signature proves the student controls the wallet. |
+| 16 | **StellarWalletsKit replaces the direct Freighter API.** | One integration for Freighter now and other Stellar wallets later. |
 
 ---
 
@@ -63,6 +69,7 @@ erDiagram
   CustomUser ||--o| CustomerProfile : "student details"
   CustomUser ||..o| LandOwner : "only if owners log in"
   CustomerProfile ||--o| RoommatePreference : "takes quiz"
+  CustomUser ||--o{ WalletChallenge : "requests"
   LandOwner ||--o{ Dormitory : "owns"
   Dormitory ||--o{ DormitoryImage : "shows"
   CustomUser ||--o{ Booking : "makes"
@@ -104,6 +111,14 @@ erDiagram
     smallint importance_x6
     bool is_visible
   }
+  WalletChallenge {
+    bigint id PK
+    varchar user_id FK
+    varchar stellar_address
+    varchar nonce UK
+    datetime expires_at
+    datetime used_at
+  }
   LandOwner {
     bigint id PK
     varchar user_id FK
@@ -140,6 +155,7 @@ erDiagram
     int dorm_id FK
     varchar wallet_address
     decimal amount_xlm
+    datetime quote_expires_at
     varchar status
   }
   StellarTransaction {
@@ -190,8 +206,8 @@ Student details. One-to-one with `CustomUser`; only students have a row.
 | `school` | `CharField(max_length=150)` | changed | Moved. |
 | `degree_program` | `CharField(max_length=100)` | changed | Moved. |
 | `year_level` | `PositiveSmallIntegerField(choices=1–6, null=True, blank=True)` | new | Useful for roommate matching. |
-| `stellar_address` | `CharField(max_length=56, unique=True, null=True, blank=True)` + Stellar public-key validator | new | Links on-chain bookings and events to a person. `null=True` so users without a wallet don't collide on `unique`. |
-| `wallet_verified_at` | `DateTimeField(null=True, blank=True)` | new | Set when the student proves wallet ownership by signing a message in Freighter. |
+| `stellar_address` | `CharField(max_length=56, unique=True, null=True, blank=True)` + Stellar public-key validator | new | Links on-chain bookings and events to a person. **Only ever set by the wallet-binding flow**, after the signature is verified; never from a form. `null=True` so users without a wallet don't collide on `unique`. `unique` means one wallet can't be bound to two accounts. |
+| `wallet_verified_at` | `DateTimeField(null=True, blank=True)` | new | Set together with `stellar_address` when the signed challenge is verified. Booking requires it. |
 | `profile_photo` | `ImageField(upload_to="profiles/", null=True, blank=True)` | new | |
 | `created_at` | `DateTimeField(auto_now_add=True)` | new | |
 | `updated_at` | `DateTimeField(auto_now=True)` | new | |
@@ -215,6 +231,20 @@ Lifestyle quiz answers for roommate matching. One-to-one with `CustomerProfile`;
 | `sleep_importance`, `tidiness_importance`, `noise_importance`, `guests_importance`, `smoking_importance`, `social_importance` | `PositiveSmallIntegerField(choices=[(0,"Doesn't matter"),(1,"Somewhat"),(2,"Very important"),(3,"Dealbreaker")], default=1)` | new | 6 columns. |
 | `is_visible` | `BooleanField(default=True)` | new | Hide from match scores without deleting answers. |
 | `updated_at` | `DateTimeField(auto_now=True)` | new | |
+
+### WalletChallenge
+
+One-time challenges for binding a Stellar wallet to an account (see [Wallet binding](#wallet-binding)). Short-lived; rows can be purged after expiry.
+
+| Column | Django field | Status | Notes |
+| --- | --- | --- | --- |
+| `id` | `BigAutoField(primary_key=True)` | new | |
+| `user` | `ForeignKey(CustomUser, on_delete=CASCADE, related_name="wallet_challenges")` | new | The **logged-in** user who requested it. |
+| `stellar_address` | `CharField(max_length=56)` + Stellar public-key validator | new | The address the wallet claims to own. |
+| `nonce` | `CharField(max_length=64, unique=True)` | new | Generated with `secrets.token_urlsafe(32)`. Never reused. |
+| `created_at` | `DateTimeField(auto_now_add=True)` | new | |
+| `expires_at` | `DateTimeField()` | new | `created_at` + 5 minutes. |
+| `used_at` | `DateTimeField(null=True, blank=True)` | new | Set on the **first** verification attempt, whether it passes or fails, so a nonce can never be tried twice. |
 
 ### LandOwner
 
@@ -270,7 +300,7 @@ One bookable listing. Mirrors the contract's `Dorm`. Renamed from `DormAccommoda
 | `is_active` | `BooleanField(default=True)` | new | Mirrors the contract's `active` flag. |
 
 **Calculated (not stored):**
-- `beds_left` = `resident_capacity` − count of bookings with status Waitlisted or Approved.
+- `beds_left` = `resident_capacity` − count of bookings that are Waitlisted, Approved, or **ForPayment with `quote_expires_at` still in the future** (an active hold reserves the bed).
 - `status` = "Fully booked" when `beds_left == 0`, otherwise "Open".
 
 **Removed:** `price` (PHP), `num_waitlist`, `occupied_status`.
@@ -295,15 +325,31 @@ A student's booking. Mirrors the contract's `Booking`. Renamed from `BookingStat
 | Column | Django field | Status | Notes |
 | --- | --- | --- | --- |
 | `book_id` | `AutoField(primary_key=True)` | existing | IDs kept through the rename. |
-| `chain_booking_id` | `PositiveBigIntegerField(unique=True, null=True, blank=True)` | existing | Links to the contract's booking ID. Empty only for historical QR-era bookings. |
-| `user_id` | `ForeignKey(CustomUser, on_delete=CASCADE)` | existing | |
+| `chain_booking_id` | `PositiveBigIntegerField(unique=True, null=True, blank=True)` | existing | Links to the contract's booking ID. **Empty while `ForPayment`** (nothing is on-chain yet), when the hold `Expired`, and for historical QR-era bookings. |
+| `user_id` | `ForeignKey(CustomUser, on_delete=CASCADE)` | existing | Ownership is already direct to `CustomUser`; no refactor needed. |
 | `dorm_id` | `ForeignKey(Dormitory, on_delete=CASCADE)` | existing | |
-| `wallet_address` | `CharField(max_length=56, blank=True)` | existing | Student's public key used for this booking. |
-| `amount_xlm` | `DecimalField(max_digits=20, decimal_places=7)` | changed | Replaces the PHP `amount`. Price at booking time, so later price changes don't affect it. |
-| `status` | `CharField(max_length=10, choices=[("Waitlisted",…),("Approved",…),("Declined",…),("Cancelled",…)])` | changed | Renamed from `book_status`. `Verify` removed, `Cancelled` added. |
+| `wallet_address` | `CharField(max_length=56, blank=True)` | existing | Copied from the student's **bound** `CustomerProfile.stellar_address` when the hold is created. The signed transaction must come from this address. |
+| `amount_xlm` | `DecimalField(max_digits=20, decimal_places=7)` | changed | Replaces the PHP `amount`. **The locked quote:** set from `Dormitory.price_xlm` when the hold is created and never recalculated. |
+| `quote_expires_at` | `DateTimeField(null=True, blank=True)` | new | End of the `ForPayment` hold (created time + 10 minutes). Cleared once the booking is confirmed on-chain. |
+| `status` | `CharField(max_length=10, choices=[("ForPayment","For Payment"),("Waitlisted",…),("Approved",…),("Declined",…),("Cancelled",…),("Expired",…)], default="ForPayment")` | changed | Renamed from `book_status`. `Verify` removed; `ForPayment`, `Cancelled` and `Expired` added through Django migrations. **No `Refunded` status** (see below). |
 | `created_at` | `DateTimeField(auto_now_add=True)` | changed | Replaces separate `booking_date` and `booking_time`. |
 
 **Removed:** `reference_payment` (QR), `tx_hash` (moves to `StellarTransaction`), `amount` (PHP), `booking_date`, `booking_time`.
+
+**Statuses:**
+
+| Status | Meaning | On-chain? | Holds a bed? |
+| --- | --- | --- | --- |
+| `ForPayment` | Room selected, XLM price locked, waiting for the wallet signature (max 10 minutes) | No | Yes, until `quote_expires_at` |
+| `Waitlisted` | Paid into escrow; shared room not full yet | Yes | Yes |
+| `Approved` | Room full (or solo); escrow released. Final | Yes | Yes |
+| `Cancelled` | Student left the waitlist; escrow refunded | Yes | No |
+| `Declined` | Removed by an admin (moderation only); escrow refunded | Yes | No |
+| `Expired` | Hold ran out before payment. No money moved | No | No |
+
+**Why there is no `Refunded` status:** a refund is a money movement, so it is recorded in `StellarTransaction` (`transfer = "refund"`). The booking status says **why** it ended (`Cancelled` or `Declined`). The UI shows both together, for example "Cancelled · refunded 0.5 XLM".
+
+**Index:** `models.Index(fields=["dorm_id", "status"])`, because `beds_left` counts bookings by dorm and status on every listing page.
 
 ### StellarTransaction
 
@@ -335,7 +381,8 @@ The ledger: **every** successful and failed on-chain effect. One row per effect,
 
 | Situation | Reached Stellar? | Fee | `tx_hash` | Ledger row |
 | --- | --- | --- | --- | --- |
-| Blocked by Django (e.g. gender policy) | No | 0 | — | No row |
+| Blocked by Django (e.g. gender policy, no bound wallet, room full) | No | 0 | — | No row |
+| Hold created or expired (`ForPayment`, `Expired`) | No | 0 | — | No row (nothing moved on-chain) |
 | Failed simulation (e.g. empty wallet) | No | 0 | — | Row, `failed` |
 | Rejected by the contract (e.g. `DormFull`) | Yes | charged | yes | Row, `failed` |
 | Success | Yes | charged | yes | Row(s), `success` |
@@ -344,7 +391,26 @@ The ledger: **every** successful and failed on-chain effect. One row per effect,
 
 ## Booking and payment flow
 
-All steps are triggered by the student's own transaction. There is no admin step.
+All steps are triggered by the student. There is no admin step.
+
+### From room selection to payment
+
+| # | Step | Where | Booking status |
+| --- | --- | --- | --- |
+| 1 | Student picks a room on the listing or details page | Django | — |
+| 2 | **Pre-checks:** logged in, wallet bound (`CustomerProfile.wallet_verified_at` set), `gender_policy` matches, `beds_left > 0`, no other open booking for this room | Django | — |
+| 3 | **Locked quote:** a `Booking` is created inside `transaction.atomic()` with `select_for_update()` on the dorm row, so two students can't take the last bed at once. `amount_xlm` = current `price_xlm`; `quote_expires_at` = now + 10 minutes | Django | `ForPayment` |
+| 4 | Quote page shows the locked price, a countdown, the roommate match and the refund rule | Django | `ForPayment` |
+| 5 | Server builds the unsigned `book()` transaction for the bound wallet address | Django → Stellar RPC | `ForPayment` |
+| 6 | Student signs in their wallet through **StellarWalletsKit** (Freighter) | Browser | `ForPayment` |
+| 7 | Server checks the hold hasn't expired and the signer is the bound address, then submits | Django → Stellar | `ForPayment` |
+| 8 | Contract result is mirrored, and `StellarTransaction` rows are written | Django | `Waitlisted` or `Approved` |
+
+**If the hold runs out** before step 7, the booking becomes `Expired` and the bed is released. The student can request a new quote. A periodic management command (`expire_holds`) marks old holds; `beds_left` already ignores expired holds, so nothing depends on the command running exactly on time.
+
+**The hold is off-chain.** The contract doesn't know about it. If two holds somehow race on-chain, the contract still settles it (one `book()` succeeds; the other fails with `DormFull` and is logged).
+
+### What the contract does
 
 | Room type | Student calls `book()` | Result |
 | --- | --- | --- |
@@ -357,6 +423,31 @@ All steps are triggered by the student's own transaction. There is no admin step
 | | Status is Approved | Rejected with `InvalidStatus`. Approved is final. |
 
 `decline()` remains available to the admin as an optional **moderation** tool (Waitlisted → Declined, with a refund). No normal flow depends on it.
+
+---
+
+## Wallet binding
+
+Links a Stellar public key to the logged-in account by proving the student controls the wallet. Wallets connect through **StellarWalletsKit**, which replaces the direct `@stellar/freighter-api` calls used today and lets other Stellar wallets work later without code changes.
+
+| # | Step | Where |
+| --- | --- | --- |
+| 1 | Student clicks "Connect wallet"; StellarWalletsKit opens the wallet picker and returns the public key | Browser |
+| 2 | Browser asks for a challenge for that address | `POST /wallet/challenge/` (login required) |
+| 3 | Server creates a `WalletChallenge` (random nonce, 5-minute expiry) and returns the challenge to sign | Django |
+| 4 | Student signs the challenge in their wallet | Browser (StellarWalletsKit) |
+| 5 | Browser sends the signature back | `POST /wallet/verify/` (login required) |
+| 6 | Server checks: challenge belongs to this user, not expired, not used; marks it used; **verifies the signature against the claimed public key** | Django |
+| 7 | Only if every check passes: set `CustomerProfile.stellar_address` and `wallet_verified_at` | Django |
+
+**Signature method:** a **SEP-10-style challenge transaction**. The server builds a transaction that contains the nonce (in a `manage_data` operation) and is never submitted; the wallet signs it with `signTransaction`; the server verifies the signature with the Stellar SDK. This is supported by every Stellar wallet. Signing a plain message (`signMessage`) is simpler but must be confirmed for the exact Freighter and StellarWalletsKit versions before relying on it.
+
+**Security rules:**
+- Nonces are single-use, expire after 5 minutes, and are tied to the logged-in user.
+- The challenge must be for the current network (testnet passphrase), so a signature can't be replayed elsewhere.
+- Changing a bound wallet requires a fresh challenge; an address already bound to another account is rejected (`unique`).
+- Rate-limit `/wallet/challenge/` per user.
+- Never trust a public key sent from the browser without a verified signature.
 
 ---
 
@@ -398,11 +489,14 @@ Each phase is its own branch and pull request with tests. Production (Supabase) 
 | Phase | Change | Risk |
 | --- | --- | --- |
 | 1 | **Contract:** automated `book`, `cancel` from Waitlisted, remove `Verify` and admin approvals, update tests, redeploy to testnet | Medium (contract redeploy) |
-| 2 | **Core models:** add `StellarTransaction`, `gender_policy`, `is_active`, `DormitoryImage`, `LandOwner` and `Dormitory.owner`; calculate beds left | Low (additive) |
-| 3 | **`CustomerProfile` split:** create the table, copy student fields from `CustomUser`, switch forms/admin/templates | Medium (data migration) |
-| 4 | **Renames and cleanup:** `DormAccommodation` → `Dormitory`, `BookingStatus` → `Booking`, `book_status` → `status`; drop `num_waitlist`, `occupied_status`, QR fields, PHP `price`/`amount`; remove old `CustomUser` profile columns | Medium (only after 1–3 are verified) |
-| 5 | **Roommate matching:** `RoommatePreference`, quiz, scores on waitlist pages | Low (additive) |
-| 6 | **UI redesign:** approved design system applied page by page | Low |
+| 2 | **Core models and live listings:** add `StellarTransaction`, `gender_policy`, `is_active`, `DormitoryImage`, `LandOwner` and `Dormitory.owner`; add `ForPayment`, `Cancelled` and `Expired` statuses and `quote_expires_at` by migration; listing, solo and waitlist pages show live price, occupancy, `beds_left` and gender policy, show full rooms as "Fully booked", and the unused `dev_*` templates are deleted | Low (additive) |
+| 3 | **`CustomerProfile` split and wallet binding:** create the profile and copy student fields from `CustomUser`; add `WalletChallenge`; replace the direct Freighter API with **StellarWalletsKit**; build the challenge/verify endpoints | Medium (data migration, security-sensitive) |
+| 4 | **Booking flow:** room selection → pre-checks → `ForPayment` hold with locked quote → sign via StellarWalletsKit → submit → mirror the result and write ledger rows; `expire_holds` command | Medium (core flow) |
+| 5 | **Renames and cleanup:** `DormAccommodation` → `Dormitory`, `BookingStatus` → `Booking`, `book_status` → `status`; drop `num_waitlist`, `occupied_status`, `Verify`, QR fields, PHP `price`/`amount`; remove old `CustomUser` profile columns | Medium (only after 1–4 are verified) |
+| 6 | **Roommate matching:** `RoommatePreference`, quiz, scores on waitlist pages | Low (additive) |
+| 7 | **UI redesign:** approved design system applied page by page | Low |
+
+**Already done today:** bookings are linked directly to `CustomUser` (`BookingStatus.user_id`), so no ownership refactor is needed.
 
 Historical QR-era bookings are kept as records with an empty `chain_booking_id`.
 
@@ -416,6 +510,8 @@ Historical QR-era bookings are kept as records with an empty `chain_booking_id`.
 | Will landowners ever log in? | No for the showcase; `LandOwner.user` stays empty. |
 | Should the contract pay landowners directly instead of one treasury? | No (would need a contract change). |
 | Roommate quiz questions: swap any for Filipino dorm life (curfew, cooking in the room)? | Current six questions. |
+| How long should a `ForPayment` hold last? | 10 minutes. |
+| Wallet signature method: SEP-10-style challenge transaction or `signMessage`? | Challenge transaction (works with every wallet); revisit once StellarWalletsKit's `signMessage` support is confirmed. |
 
 ---
 
