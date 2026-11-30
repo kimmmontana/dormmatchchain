@@ -50,7 +50,7 @@
 | 6 | **Booking and transaction log are separate tables.** | One booking has several on-chain effects (escrow, release, refund) and failed attempts have no booking at all. |
 | 7 | **Counts are calculated, never stored.** `num_waitlist` and `occupied_status` are removed. | Stored counts drift out of sync. Beds left and room status are derived from `Booking` rows. |
 | 8 | **Approved is final.** | Once a room fills, escrowed XLM is released to the treasury; the contract rejects later cancels/declines. |
-| 9 | **Gender policy is a soft check in Django.** | The contract does not know a student's gender. Django blocks the booking before a transaction is built. |
+| 9 | **Gender policy is a soft check in Django, by gender identity.** "Women only" admits Cisgender and Transgender Female; "Men only" admits Cisgender and Transgender Male; Non-Binary students book "All genders" dorms. | The contract does not know a student's gender. Django blocks the booking before a transaction is built. |
 | 10 | **Roommate matching is opt-in and calculated on the fly.** Scores are never stored. | Avoids stale scores and keeps personal lifestyle data minimal. |
 | 11 | **No personal data on-chain.** Only wallet addresses go to Stellar. | Privacy. |
 | 12 | **Money uses `DecimalField(max_digits=20, decimal_places=7)`.** | XLM has 7 decimal places (stroops). Never use floats for money. |
@@ -292,7 +292,7 @@ One bookable listing. Mirrors the contract's `Dorm`. Renamed from `DormAccommoda
 | `owner` | `ForeignKey(LandOwner, null=True, blank=True, on_delete=PROTECT, related_name="dormitories")` | new | Nullable at first so existing dorms keep working. `PROTECT` prevents deleting an owner who still has dorms. |
 | `dorm_name` | `CharField(max_length=20)` | existing | Consider widening to 100. |
 | `dorm_loc` | `CharField(max_length=150)` | existing | |
-| `gender_policy` | `CharField(max_length=10, choices=[("Women","Women only"),("Men","Men only"),("All","All genders")], default="All")` | new | Default keeps existing dorms bookable by everyone. |
+| `gender_policy` | `CharField(max_length=10, choices=[("Women","Women only"),("Men","Men only"),("All","All genders")], default="All")` | new | Default keeps existing dorms bookable by everyone. Who qualifies: see key decision 9. |
 | `room_type` | `CharField(max_length=6, choices=[("Solo","Solo"),("Shared","Shared")])` | existing | |
 | `resident_capacity` | `IntegerField()` | existing | Consider `PositiveSmallIntegerField`. |
 | `price_xlm` | `DecimalField(max_digits=20, decimal_places=7)` | changed | Becomes the **only** price and required. Widened from `max_digits=14`. |
@@ -365,7 +365,7 @@ The ledger: **every** successful and failed on-chain effect. One row per effect,
 | `amount_xlm` | `DecimalField(max_digits=20, decimal_places=7)` | new | |
 | `fee_xlm` | `DecimalField(max_digits=20, decimal_places=7, default=0)` | new | Network fee paid by the signer. Charged even when a submitted transaction fails. |
 | `wallet_post_balance` | `DecimalField(max_digits=20, decimal_places=7, null=True, blank=True)` | new | Signer's XLM balance **after** the transaction; empty on rows that don't touch a wallet (release). Captured from the transaction result at submit time. |
-| `escrow_post_balance` | `DecimalField(max_digits=20, decimal_places=7)` | new | XLM held by the contract after this row. |
+| `escrow_post_balance` | `DecimalField(max_digits=20, decimal_places=7, null=True, blank=True)` | new | XLM held by the contract after this row. Nullable: phase 2 writes basic rows without balances; phase 4 fills them from the transaction result. |
 | `result` | `CharField(max_length=10, choices=[("success",…),("failed",…)])` | new | |
 | `error_code` | `CharField(max_length=30, blank=True)` | new | e.g. `DormFull`, `InvalidStatus`, `InsufficientBalance`. |
 | `booking` | `ForeignKey(Booking, null=True, blank=True, on_delete=PROTECT, related_name="transactions")` | new | Empty when a `book` attempt failed. |
@@ -515,7 +515,7 @@ File: `blockchain/contracts/dorm-booking/src/lib.rs`
 4. Remove `Verify` from `BookingStatus`.
 5. Update `test.rs` and redeploy to testnet (new contract ID; dorms re-listed; update `blockchain/deployments/testnet.json` and `STELLAR_CONTRACT_ID`).
 
-**Status: done (phase 1).** Deployed to testnet as `CA3ICHL4GTVZDLYBMLC6Q4PBS2ZEXIZGQ4GLSSIZ3GE4DFH62BCVADUE`, dorms #1 and #2 re-listed, 18 contract tests passing. Production switches when `STELLAR_CONTRACT_ID` is updated in Vercel.
+**Status: done (phase 1).** 18 contract tests passing. With phase 2's fresh start the contract was redeployed as `CAL63BMZARZE3HLVBKFTKIB3MTP7TI5DMZXPFGLQDBIVBNTY4AMQOVIN`, listing the four sample dorms from `dormmatch/sample_listings.py` as #1 to #4 (see `blockchain/deployments/testnet.json`). Production uses whichever ID is set as `STELLAR_CONTRACT_ID` in Vercel.
 
 Payout still goes to the single `treasury` address. Paying landowners directly would need an owner address per dorm and a change to `release()`.
 
@@ -528,7 +528,7 @@ Each phase is its own branch and pull request with tests. Production (Supabase) 
 | Phase | Change | Risk |
 | --- | --- | --- |
 | 1 | **Contract:** automated `book`, `cancel` from Waitlisted, remove `Verify` and admin approvals, update tests, redeploy to testnet | Medium (contract redeploy) |
-| 2 | **Core models and live listings:** add `StellarTransaction`, `gender_policy`, `is_active`, `DormitoryImage`, `LandOwner` and `Dormitory.owner`; add `ForPayment`, `Cancelled` and `Expired` statuses and `quote_expires_at` by migration; listing, solo and waitlist pages show live price, occupancy, `beds_left` and gender policy, show full rooms as "Fully booked", and the unused `dev_*` templates are deleted | Low (additive) |
+| 2 | **Core models and live listings:** add `StellarTransaction`, `gender_policy`, `is_active`, `DormitoryImage`, `LandOwner` and `Dormitory.owner`; add `ForPayment`, `Cancelled` and `Expired` statuses and `quote_expires_at` by migration; listing, solo and waitlist pages show live price, occupancy, `beds_left` and gender policy, show full rooms as "Fully booked", and the unused `dev_*` templates are deleted. **Also:** bookings write basic ledger rows (escrow, release, refund; no fees or balances yet); prices show XLM with PHP as a reference line; the **QR payment option is removed from the site** (booking is Stellar-only; the QR columns are dropped in phase 5); sample Philippine listings via `reset_listings` | Low (additive) |
 | 3 | **`CustomerProfile` split and wallet binding:** create the profile and copy student fields from `CustomUser`; add `WalletChallenge`; replace the direct Freighter API with **StellarWalletsKit**; build the challenge/verify endpoints | Medium (data migration, security-sensitive) |
 | 4 | **Booking flow:** room selection → pre-checks → `ForPayment` hold with locked quote → sign via StellarWalletsKit → submit → mirror the result and write ledger rows; `expire_holds` command | Medium (core flow) |
 | 5 | **Renames and cleanup:** `DormAccommodation` → `Dormitory`, `BookingStatus` → `Booking`, `book_status` → `status`; drop `num_waitlist`, `occupied_status`, `Verify`, QR fields, PHP `price`/`amount`; remove old `CustomUser` profile columns | Medium (only after 1–4 are verified) |

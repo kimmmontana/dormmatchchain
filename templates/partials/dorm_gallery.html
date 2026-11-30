@@ -1,0 +1,12 @@
+{# Gallery thumbnails (DormitoryImage) under the cover photo. Expects `dorm`. #}
+{% with photos=dorm.images.all %}
+{% if photos %}
+<div class="d-flex gap-2 mt-2" style="overflow-x: auto;">
+    {% for photo in photos %}
+    <a href="{{ photo.image.url }}" target="_blank" rel="noopener" class="flex-shrink-0">
+        <img src="{{ photo.image.url }}" alt="Photo {{ forloop.counter }} of {{ dorm.dorm_name }}" class="rounded" loading="lazy" style="width: 110px; height: 80px; object-fit: cover;">
+    </a>
+    {% endfor %}
+</div>
+{% endif %}
+{% endwith %}

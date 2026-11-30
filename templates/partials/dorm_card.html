@@ -1,0 +1,41 @@
+{% load static %}
+{# Listing card. Expects `dorm` (annotated with beds via with_beds()), `detail_url` and `cta`. #}
+<div class="col-lg-3 col-md-4 col-sm-6">
+    <div class="card h-100 shadow-sm border-0 rounded-3 position-relative">
+        <!-- Price badge -->
+        <div class="price-badge position-absolute text-end" style="top: 10px; right: 15px; z-index: 1; background-color: #152238; color: #fff; padding: 3px 8px; border-radius: 0.3rem; font-weight: bold; white-space: nowrap;">
+            {% if dorm.price_xlm is not None %}{{ dorm.price_xlm_display }} XLM{% else %}Not on Stellar yet{% endif %}
+        </div>
+
+        <!-- Dorm image -->
+        {% if dorm.image %}
+        <img src="{{ dorm.image.url }}" class="card-img-top rounded-top" alt="Image of {{ dorm.dorm_name }}" style="height: 200px; object-fit: cover; width: 100%;{% if dorm.is_fully_booked %} filter: grayscale(60%);{% endif %}">
+        {% else %}
+        <img src="{% static 'images/logo.png' %}" class="card-img-top rounded-top" alt="Default image" style="height: 200px; object-fit: contain; width: 100%;">
+        {% endif %}
+
+        <!-- Dorm details -->
+        <div class="card-body bg-light">
+            <div class="d-flex flex-wrap gap-1 mb-2">
+                {% if dorm.is_fully_booked %}
+                <span class="badge bg-secondary" style="white-space: nowrap;">Fully booked</span>
+                {% else %}
+                <span class="badge bg-success" style="white-space: nowrap;">Open</span>
+                {% endif %}
+                <span class="badge {% if dorm.gender_policy == 'All' %}bg-light text-dark border{% else %}bg-info text-dark{% endif %}" style="white-space: nowrap;">{{ dorm.get_gender_policy_display }}</span>
+            </div>
+            <h4 class="card-title fw-bold text-dark">{{ dorm.dorm_name }}</h4>
+            <ul class="list-unstyled text-dark mb-0">
+                <li><strong>Location:</strong> {{ dorm.dorm_loc }}</li>
+                <li><strong>Beds left:</strong> {{ dorm.beds_left }} of {{ dorm.resident_capacity }}</li>
+                <li><strong>Price:</strong> {% if dorm.price_xlm is not None %}{{ dorm.price_xlm_display }} XLM{% else %}Not on Stellar yet{% endif %}</li>
+                <li class="small text-muted">Rent: PHP {{ dorm.price|floatformat:"0g" }} / month</li>
+            </ul>
+        </div>
+
+        <!-- Card footer -->
+        <div class="card-footer text-center bg-light border-0">
+            <a href="{{ detail_url }}" class="btn btn-dark btn-sm" style="background-color: #152238;">{% if dorm.is_fully_booked %}View details{% else %}{{ cta }}{% endif %}</a>
+        </div>
+    </div>
+</div>

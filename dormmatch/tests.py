@@ -4,12 +4,17 @@ from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
+from datetime import timedelta
+
+from django.db import connection
 from django.test import TestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
+from django.utils import timezone
 from stellar_sdk import Keypair, scval
 
 from . import stellar
-from .models import BookingStatus, DormAccommodation
+from .models import BookingStatus, DormAccommodation, LandOwner, StellarTransaction
 
 
 def make_dorm(room_type="Shared", capacity=2, **kwargs):
@@ -23,8 +28,10 @@ def make_dorm(room_type="Shared", capacity=2, **kwargs):
     )
 
 
-def make_user(username):
-    return get_user_model().objects.create_user(username=username, email=f"{username}@example.com", password="pw")
+def make_user(username, gender="Cisgender Female"):
+    return get_user_model().objects.create_user(
+        username=username, email=f"{username}@example.com", password="pw", gender=gender
+    )
 
 
 def make_booking(user, dorm, status="Verify"):
@@ -141,23 +148,48 @@ class SharedBookingTests(TestCase):
 
 
 class DormListViewTests(TestCase):
-    def test_solo_list_shows_only_available_solo_dorms(self):
+    def test_solo_list_shows_active_solo_dorms_including_full_ones(self):
         available = make_dorm("Solo", 1, dorm_name="Available")
-        make_dorm("Solo", 1, dorm_name="Taken", occupied_status="Yes")
+        taken = make_dorm("Solo", 1, dorm_name="Taken")
+        make_booking(make_user("alice"), taken, status="Approved")
+        make_dorm("Solo", 1, dorm_name="Hidden", is_active=False)
         make_dorm("Shared", 2, dorm_name="Shared")
 
         response = self.client.get(reverse("solodorm"))
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(list(response.context["object_list"]), [available])
+        self.assertEqual(list(response.context["object_list"]), [available, taken])
+        self.assertContains(response, "Fully booked", count=1)
+        self.assertNotContains(response, "Hidden")
 
-    def test_waitlist_shows_only_open_shared_dorms(self):
-        open_dorm = make_dorm("Shared", 2, dorm_name="Open")
-        make_dorm("Shared", 2, dorm_name="Full", occupied_status="Yes")
+    def test_waitlist_shows_beds_left_and_gender_policy(self):
+        open_dorm = make_dorm("Shared", 2, dorm_name="Open", gender_policy="Women", price_xlm=Decimal("0.5"))
+        make_booking(make_user("alice"), open_dorm, status="Waitlisted")
         make_dorm("Solo", 1, dorm_name="Solo")
 
         response = self.client.get(reverse("waitlist"))
         self.assertEqual(response.status_code, 200)
         self.assertEqual(list(response.context["object_list"]), [open_dorm])
+        self.assertContains(response, "1 of 2")
+        self.assertContains(response, "Women only")
+        self.assertContains(response, "0.5 XLM")
+        self.assertContains(response, "PHP 5,000 / month")
+
+    def test_dorm_without_xlm_price_says_not_on_stellar(self):
+        make_dorm("Shared", 2, dorm_name="Offchain")
+        response = self.client.get(reverse("waitlist"))
+        self.assertContains(response, "Not on Stellar yet")
+
+    def test_list_page_queries_do_not_grow_with_dorms(self):
+        def count_queries():
+            with CaptureQueriesContext(connection) as ctx:
+                self.client.get(reverse("waitlist"))
+            return len(ctx.captured_queries)
+
+        make_booking(make_user("user0"), make_dorm("Shared", 2, dorm_name="Dorm 0"), status="Waitlisted")
+        one_dorm = count_queries()
+        for i in range(1, 4):
+            make_booking(make_user(f"user{i}"), make_dorm("Shared", 2, dorm_name=f"Dorm {i}"), status="Waitlisted")
+        self.assertEqual(count_queries(), one_dorm)
 
     def test_public_pages_render(self):
         for name in ("home", "aboutus", "success"):
@@ -191,22 +223,30 @@ class BookingViewTests(TestCase):
         response = self.client.get(url)
         self.assertRedirects(response, f"{reverse('login')}?next={url}")
 
-    def test_booking_uses_dorm_price_and_redirects(self):
+    def test_qr_booking_is_gone_from_detail_pages(self):
+        shared = make_dorm("Shared", 2, dorm_name="Shared")
         self.client.force_login(self.user)
-        response = self.client.post(reverse("solo_detail", args=[self.dorm.pk]), {"reference_payment": "XYZ789"})
-        self.assertRedirects(response, reverse("success"))
+        for url in (reverse("solo_detail", args=[self.dorm.pk]), reverse("waitlist_detail", args=[shared.pk])):
+            with self.subTest(url=url):
+                response = self.client.get(url)
+                self.assertNotContains(response, "Scan the QR code")
+                self.assertNotContains(response, "reference_payment")
+                self.assertNotContains(response, "Submit Booking")
 
-        booking = BookingStatus.objects.get()
-        self.assertEqual(booking.user_id, self.user)
-        self.assertEqual(booking.amount, self.dorm.price)
-        self.assertEqual(booking.book_status, "Verify")
-
-    def test_waitlist_booking(self):
-        shared = make_dorm("Shared", 2)
+    def test_posting_a_qr_reference_creates_no_booking(self):
+        shared = make_dorm("Shared", 2, dorm_name="Shared")
         self.client.force_login(self.user)
-        response = self.client.post(reverse("waitlist_detail", args=[shared.pk]), {"reference_payment": "XYZ789"})
-        self.assertRedirects(response, reverse("success"))
-        self.assertEqual(BookingStatus.objects.get().dorm_id, shared)
+        for url in (reverse("solo_detail", args=[self.dorm.pk]), reverse("waitlist_detail", args=[shared.pk])):
+            with self.subTest(url=url):
+                response = self.client.post(url, {"reference_payment": "XYZ789"})
+                self.assertEqual(response.status_code, 405)
+        self.assertFalse(BookingStatus.objects.exists())
+
+    def test_dorm_not_on_stellar_cannot_be_booked(self):
+        self.client.force_login(self.user)
+        response = self.client.get(reverse("solo_detail", args=[self.dorm.pk]))
+        self.assertContains(response, "Not open for booking yet")
+        self.assertNotContains(response, 'id="stellar-pay"')
 
     def test_booking_status_lists_only_own_bookings(self):
         mine = make_booking(self.user, self.dorm)
@@ -347,6 +387,239 @@ class StellarBookingViewTests(TestCase):
         self.assertEqual(response.status_code, 302)
 
 
+class BedsLeftTests(TestCase):
+    def setUp(self):
+        self.dorm = make_dorm("Shared", 4)
+
+    def book(self, status, minutes=None):
+        user = make_user(f"u{BookingStatus.objects.count()}")
+        booking = make_booking(user, self.dorm, status=status)
+        if minutes is not None:
+            booking.quote_expires_at = timezone.now() + timedelta(minutes=minutes)
+            booking.save()
+        return booking
+
+    def test_waitlisted_approved_and_active_holds_take_beds(self):
+        self.book("Waitlisted")
+        self.book("ForPayment", minutes=10)
+        self.assertEqual(self.dorm.beds_left, 2)
+
+    def test_expired_holds_and_finished_bookings_free_beds(self):
+        self.book("ForPayment", minutes=-1)
+        for status in ("Verify", "Declined", "Cancelled", "Expired"):
+            self.book(status)
+        self.assertEqual(self.dorm.beds_left, 4)
+        self.assertFalse(self.dorm.is_fully_booked)
+
+    def test_annotation_matches_property(self):
+        self.book("Waitlisted")
+        self.book("ForPayment", minutes=5)
+        annotated = DormAccommodation.objects.with_beds().get(pk=self.dorm.pk)
+        self.assertEqual(annotated.beds_left, self.dorm.beds_left)
+        self.assertEqual(annotated.beds_left, 2)
+
+    def test_never_negative(self):
+        dorm = make_dorm("Solo", 1, dorm_name="Solo")
+        make_booking(make_user("a"), dorm, status="Approved")
+        BookingStatus.objects.create(user_id=make_user("b"), dorm_id=dorm, amount=1, book_status="ForPayment",
+                                     reference_payment="X", quote_expires_at=timezone.now() + timedelta(minutes=5))
+        self.assertEqual(dorm.beds_left, 0)
+        self.assertEqual(dorm.listing_status, "Fully booked")
+
+
+class GenderPolicyTests(TestCase):
+    def test_policy_by_gender_identity(self):
+        women = make_dorm(gender_policy="Women")
+        men = make_dorm(gender_policy="Men", dorm_name="Men")
+        everyone = make_dorm(dorm_name="All")
+        cases = {
+            "Cisgender Female": (True, False), "Transgender Female": (True, False),
+            "Cisgender Male": (False, True), "Transgender Male": (False, True),
+            "Non-Binary": (False, False), "": (False, False),
+        }
+        for gender, (in_women, in_men) in cases.items():
+            with self.subTest(gender=gender):
+                self.assertEqual(women.allows_gender(gender), in_women)
+                self.assertEqual(men.allows_gender(gender), in_men)
+                self.assertTrue(everyone.allows_gender(gender))
+
+
+class LandOwnerTests(TestCase):
+    def test_names(self):
+        owner = LandOwner.objects.create(first_name="Juan", middle_initial="dc", last_name="Santos",
+                                         suffix="Jr", contact_number="09171234567")
+        self.assertEqual(owner.middle_initial, "DC")
+        self.assertEqual(owner.full_name, "Juan DC. Santos Jr.")
+        self.assertEqual(owner.display_name, "Juan DC. Santos Jr.")
+        owner.business_name = "Santos Dorms"
+        self.assertEqual(str(owner), "Santos Dorms")
+
+    def test_validators(self):
+        owner = LandOwner(first_name="A", last_name="B", middle_initial="A.", contact_number="12345")
+        with self.assertRaises(ValidationError) as ctx:
+            owner.full_clean()
+        self.assertIn("middle_initial", ctx.exception.message_dict)
+        self.assertIn("contact_number", ctx.exception.message_dict)
+
+    def test_dorm_owner_shown_on_detail_page(self):
+        owner = LandOwner.objects.create(first_name="Juan", last_name="Santos", contact_number="09171234567",
+                                         business_name="Santos Dorms", is_verified=True)
+        dorm = make_dorm("Solo", 1, owner=owner)
+        self.client.force_login(make_user("alice"))
+        response = self.client.get(reverse("solo_detail", args=[dorm.pk]))
+        self.assertContains(response, "Santos Dorms")
+        self.assertContains(response, "Verified owner")
+
+
+@override_settings(STELLAR_CONTRACT_ID=CONTRACT_ID)
+class BookingChecksTests(TestCase):
+    def setUp(self):
+        self.dorm = make_dorm("Shared", 2, chain_dorm_id=2, price_xlm=Decimal("0.5"))
+        self.address = Keypair.random().public_key
+
+    def login(self, gender="Cisgender Female"):
+        user = make_user(f"student{get_user_model().objects.count()}", gender=gender)
+        self.client.force_login(user)
+        return user
+
+    def prepare(self):
+        return self.client.post(reverse("stellar_prepare_booking", args=[self.dorm.pk]),
+                                json.dumps({"address": self.address}), content_type="application/json")
+
+    def fill(self):
+        for i in range(2):
+            make_booking(make_user(f"full{i}"), self.dorm, status="Waitlisted")
+
+    def test_full_room_hides_booking_options(self):
+        self.fill()
+        self.login()
+        response = self.client.get(reverse("waitlist_detail", args=[self.dorm.pk]))
+        self.assertContains(response, "This room is fully booked")
+        self.assertNotContains(response, 'id="stellar-pay"')
+        self.assertNotContains(response, "Submit Booking")
+
+    @patch("dormmatch.stellar.build_booking_transaction")
+    def test_prepare_refuses_full_room(self, build):
+        self.fill()
+        self.login()
+        response = self.prepare()
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["error"], "This dorm is fully booked.")
+        build.assert_not_called()
+
+    @patch("dormmatch.stellar.build_booking_transaction")
+    def test_prepare_refuses_wrong_gender(self, build):
+        self.dorm.gender_policy = "Women"
+        self.dorm.save()
+        self.login(gender="Cisgender Male")
+        response = self.prepare()
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["error"], "This dorm is women only.")
+        build.assert_not_called()
+        page = self.client.get(reverse("waitlist_detail", args=[self.dorm.pk]))
+        self.assertContains(page, "This dorm is women only")
+
+    @patch("dormmatch.stellar.build_booking_transaction", return_value="XDR")
+    def test_prepare_allows_matching_gender(self, build):
+        self.dorm.gender_policy = "Women"
+        self.dorm.save()
+        self.login(gender="Transgender Female")
+        self.assertEqual(self.prepare().status_code, 200)
+
+    def test_inactive_dorm_is_not_found(self):
+        self.dorm.is_active = False
+        self.dorm.save()
+        self.login()
+        self.assertEqual(self.client.get(reverse("waitlist_detail", args=[self.dorm.pk])).status_code, 404)
+
+    def test_submit_still_records_a_payment_made_while_room_looked_full(self):
+        # A hold made the room look full in Django, but the contract accepted
+        # the payment: the on-chain result must always be recorded.
+        self.login()
+        BookingStatus.objects.create(user_id=make_user("holder"), dorm_id=self.dorm, amount=1,
+                                     book_status="ForPayment", reference_payment="X",
+                                     quote_expires_at=timezone.now() + timedelta(minutes=5))
+        make_booking(make_user("other"), self.dorm, status="Waitlisted")
+        with patch("dormmatch.stellar.submit_booking_transaction", return_value=(5, "aa" * 32, "Waitlisted")):
+            response = self.client.post(reverse("stellar_submit_booking", args=[self.dorm.pk]),
+                                        json.dumps({"address": self.address, "signed_xdr": "S"}),
+                                        content_type="application/json")
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(BookingStatus.objects.filter(chain_booking_id=5).exists())
+
+
+@override_settings(STELLAR_CONTRACT_ID=CONTRACT_ID)
+class LedgerTests(TestCase):
+    def setUp(self):
+        self.shared = make_dorm("Shared", 2, chain_dorm_id=2, price_xlm=Decimal("0.5"))
+        self.solo = make_dorm("Solo", 1, chain_dorm_id=1, price_xlm=Decimal("0.75"), dorm_name="Solo")
+        self.address = Keypair.random().public_key
+
+    def submit(self, dorm, user, chain_id, tx_hash, status):
+        self.client.force_login(user)
+        with patch("dormmatch.stellar.submit_booking_transaction", return_value=(chain_id, tx_hash, status)):
+            return self.client.post(reverse("stellar_submit_booking", args=[dorm.pk]),
+                                    json.dumps({"address": self.address, "signed_xdr": "S"}),
+                                    content_type="application/json")
+
+    def rows(self):
+        return list(StellarTransaction.objects.values_list("transfer", "amount_xlm", "booking__chain_booking_id",
+                                                           "user__username", "tx_hash"))
+
+    def test_waitlisted_booking_writes_one_escrow_row(self):
+        alice = make_user("alice")
+        self.submit(self.shared, alice, 1, "aa" * 32, "Waitlisted")
+        self.assertEqual(self.rows(), [("escrow", Decimal("0.5"), 1, "alice", "aa" * 32)])
+
+    def test_filling_shared_room_writes_escrow_and_a_release_per_resident(self):
+        alice, bob = make_user("alice"), make_user("bob")
+        self.submit(self.shared, alice, 1, "aa" * 32, "Waitlisted")
+        self.submit(self.shared, bob, 2, "bb" * 32, "Approved")
+        self.assertEqual(self.rows(), [
+            ("escrow", Decimal("0.5"), 1, "alice", "aa" * 32),
+            ("escrow", Decimal("0.5"), 2, "bob", "bb" * 32),
+            ("release", Decimal("0.5"), 1, "bob", "bb" * 32),  # signed by Bob, releases Alice's escrow
+            ("release", Decimal("0.5"), 2, "bob", "bb" * 32),
+        ])
+
+    def test_solo_booking_writes_escrow_and_release_in_one_tx(self):
+        self.submit(self.solo, make_user("alice"), 3, "cc" * 32, "Approved")
+        self.assertEqual(self.rows(), [
+            ("escrow", Decimal("0.75"), 3, "alice", "cc" * 32),
+            ("release", Decimal("0.75"), 3, "alice", "cc" * 32),
+        ])
+
+    def test_resubmitting_same_booking_adds_no_rows(self):
+        alice = make_user("alice")
+        self.submit(self.shared, alice, 1, "aa" * 32, "Waitlisted")
+        self.submit(self.shared, alice, 1, "aa" * 32, "Waitlisted")
+        self.assertEqual(StellarTransaction.objects.count(), 1)
+
+    @patch("dormmatch.stellar.decline")
+    def test_admin_decline_writes_refund_row(self, decline):
+        alice = make_user("alice")
+        self.submit(self.shared, alice, 1, "aa" * 32, "Waitlisted")
+        admin = get_user_model().objects.create_superuser(username="boss", email="b@example.com", password="pw")
+        self.client.force_login(admin)
+        booking = BookingStatus.objects.get(chain_booking_id=1)
+        self.client.post(reverse("admin:dormmatch_bookingstatus_changelist"),
+                         {"action": "decline_on_stellar", "_selected_action": [booking.pk]})
+        decline.assert_called_once_with(1)
+        booking.refresh_from_db()
+        self.assertEqual(booking.book_status, "Declined")
+        refund = StellarTransaction.objects.get(transfer="refund")
+        self.assertEqual((refund.action, refund.amount_xlm, refund.user.username), ("decline", Decimal("0.5"), "boss"))
+
+    def test_ledger_admin_is_read_only_and_links_to_explorer(self):
+        self.submit(self.shared, make_user("alice"), 1, "aa" * 32, "Waitlisted")
+        admin = get_user_model().objects.create_superuser(username="boss", email="b@example.com", password="pw")
+        self.client.force_login(admin)
+        response = self.client.get(reverse("admin:dormmatch_stellartransaction_changelist"))
+        self.assertContains(response, f"/tx/{'aa' * 32}")
+        self.assertNotContains(response, "Add stellar transaction")
+        self.assertEqual(self.client.get(reverse("admin:dormmatch_stellartransaction_add")).status_code, 403)
+
+
 class SeedDemoCommandTests(TestCase):
     def test_seed_demo_is_idempotent(self):
         from io import StringIO
@@ -359,8 +632,53 @@ class SeedDemoCommandTests(TestCase):
             call_command("seed_demo", stdout=StringIO())
 
         self.assertEqual(DormAccommodation.objects.count(), 4)
-        self.assertEqual(BookingStatus.objects.filter(book_status="Waitlisted").count(), 2)
-        self.assertEqual(DormAccommodation.objects.get(dorm_name="Class A Shared").occupied_status, "Waiting")
+        self.assertEqual(LandOwner.objects.count(), 4)
+        self.assertFalse(BookingStatus.objects.exists())
+        self.assertEqual(get_user_model().objects.filter(username__in=["maria", "paolo"]).count(), 2)
+
+
+class ResetListingsCommandTests(TestCase):
+    def run_reset(self, *args):
+        from io import StringIO
+        from tempfile import TemporaryDirectory
+
+        from django.core.management import call_command
+
+        out = StringIO()
+        with TemporaryDirectory() as media, override_settings(MEDIA_ROOT=media):
+            call_command("reset_listings", *args, stdout=out)
+        return out.getvalue()
+
+    def test_refuses_without_confirmation(self):
+        from django.core.management.base import CommandError
+
+        old = make_dorm(dorm_name="Old dorm")
+        with self.assertRaises(CommandError):
+            self.run_reset()
+        self.assertTrue(DormAccommodation.objects.filter(pk=old.pk).exists())
+
+    def test_replaces_everything_with_the_sample_listings(self):
+        user = make_user("alice")
+        old = make_dorm("Shared", 2, dorm_name="Old dorm", chain_dorm_id=9, price_xlm=Decimal("1"))
+        booking = make_booking(user, old, status="Waitlisted")
+        StellarTransaction.objects.create(action="book", transfer="escrow", amount_xlm=1, booking=booking,
+                                          dorm=old, user=user)
+
+        self.run_reset("--yes")
+
+        dorms = list(DormAccommodation.objects.order_by("chain_dorm_id"))
+        self.assertEqual([d.chain_dorm_id for d in dorms], [1, 2, 3, 4])
+        self.assertEqual([d.dorm_name for d in dorms],
+                         ["Casa Verde Studio", "Lumina Loft 5F", "Taft Hub Room 304", "Maginhawa Pods A"])
+        self.assertTrue(all(d.is_on_stellar and d.owner and d.image for d in dorms))
+        self.assertEqual([d.images.count() for d in dorms], [3, 3, 3, 3])
+        self.assertEqual({d.gender_policy for d in dorms}, {"All", "Women", "Men"})
+        owners = LandOwner.objects.all()
+        self.assertTrue(all(o.verified_at for o in owners if o.is_verified))
+        self.assertEqual(LandOwner.objects.get(last_name="Dela Cruz").full_name, "Ernesto B. Dela Cruz Sr.")
+        self.assertFalse(BookingStatus.objects.exists())
+        self.assertFalse(StellarTransaction.objects.exists())
+        self.assertTrue(get_user_model().objects.filter(username="alice").exists())  # accounts are kept
 
 
 class BookingStatusBadgeTests(TestCase):

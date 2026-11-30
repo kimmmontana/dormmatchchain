@@ -1,0 +1,11 @@
+{# Live availability facts for a dorm detail page. Expects `dorm`. #}
+<ul class="list-unstyled fs-5 mb-4">
+    <li><strong>Location:</strong> {{ dorm.dorm_loc }}</li>
+    <li><strong>Room type:</strong> {{ dorm.get_room_type_display }}</li>
+    <li><strong>Gender policy:</strong> {{ dorm.get_gender_policy_display }}</li>
+    <li><strong>Price:</strong> {% if dorm.price_xlm is not None %}{{ dorm.price_xlm_display }} XLM{% else %}Not on Stellar yet{% endif %}
+        <span class="fs-6 text-muted">(rent: PHP {{ dorm.price|floatformat:"0g" }} / month)</span></li>
+    <li><strong>Beds left:</strong> {{ dorm.beds_left }} of {{ dorm.resident_capacity }}
+        {% if dorm.is_fully_booked %}<span class="badge bg-secondary align-middle">Fully booked</span>{% else %}<span class="badge bg-success align-middle">Open</span>{% endif %}</li>
+    {% if dorm.owner %}<li><strong>Owner:</strong> {{ dorm.owner.display_name }}{% if dorm.owner.is_verified %} <span class="badge bg-primary align-middle">Verified owner</span>{% endif %}</li>{% endif %}
+</ul>

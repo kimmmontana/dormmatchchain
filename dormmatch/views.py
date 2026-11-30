@@ -1,15 +1,14 @@
 from django.views.generic import TemplateView, ListView, DetailView
-from django.views.generic.edit import FormMixin
 from django.urls import reverse
 from .models import DormAccommodation, BookingStatus
-from .forms import BookingStatusForm
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404
 from django.views.decorators.http import require_POST
-from . import stellar
+from django.db import transaction
+from . import ledger, stellar
 import json
 import logging
 
@@ -18,89 +17,61 @@ logger = logging.getLogger(__name__)
 class HomePageView(TemplateView):
     template_name = "home.html"
 
-class WaitlistPageView(ListView):
+class DormListMixin:
+    """Live listings: every active dorm of one room type, full ones included."""
     model = DormAccommodation
+    room_type = None
+
+    def get_queryset(self):
+        # Built per request so expired ForPayment holds are excluded at "now".
+        return (
+            DormAccommodation.objects.filter(room_type=self.room_type, is_active=True)
+            .with_beds()
+            .order_by('dorm_id')
+        )
+
+
+class DormDetailMixin:
+    """Shared context for the dorm detail pages: availability and booking checks."""
+    model = DormAccommodation
+    context_object_name = 'dorm'
+
+    def get_queryset(self):
+        return DormAccommodation.objects.filter(is_active=True).with_beds()
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        dorm = self.object
+        context['gender_ok'] = dorm.allows_gender(getattr(self.request.user, 'gender', ''))
+        # Booking is Stellar-only: same checks as the prepare endpoint.
+        context['can_book'] = _booking_block_reason(dorm, self.request.user) is None
+        return context
+
+
+class WaitlistPageView(DormListMixin, ListView):
     template_name = "waitlist.html"
-    queryset = DormAccommodation.objects.filter(room_type='Shared').exclude(occupied_status='Yes')
+    room_type = 'Shared'
 
-class WaitlistDormDetailView(LoginRequiredMixin, FormMixin, DetailView):
-    model = DormAccommodation
+class WaitlistDormDetailView(LoginRequiredMixin, DormDetailMixin, DetailView):
     template_name = 'details_waitlist.html'
-    context_object_name = 'dorm'
-    form_class = BookingStatusForm
 
-    def get_success_url(self):
-        return reverse('success')
-    
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
-        # Fetch all users who have booked the same dorm
-        context['users_with_same_dorm'] = BookingStatus.objects.filter(dorm_id=self.object, book_status= "Waitlisted").select_related('user_id')
-        context['form'] = self.get_form()
+        context['users_with_same_dorm'] = BookingStatus.objects.filter(
+            dorm_id=self.object, book_status="Waitlisted"
+        ).select_related('user_id')
         return context
-    
-    def post(self, request, *args, **kwargs):
-        
-        self.object = self.get_object()  # Fetch the dorm object
-        form = self.get_form()
 
-        if form.is_valid():
-            try:
-                booking = form.save(commit=False)
-                booking.dorm_id = self.object 
-                booking.user_id = request.user 
-                booking.amount = self.object.price  # Set the amount to the dorm price
-                booking.save()
-                messages.success(request, "Booking submitted and under review! You have been redirected to the homepage.")
-                return self.form_valid(form)
-            except Exception:
-                logger.exception("Error saving booking for dorm %s", self.object.pk)
-            return self.form_invalid(form)
-        else:
-            logger.info("Invalid booking form: %s", form.errors.as_json())
-            return self.form_invalid(form)
-        
 
-class SolodormPageView(ListView):
-    model = DormAccommodation
+class SolodormPageView(DormListMixin, ListView):
     template_name = 'solodorm.html'
-    queryset = DormAccommodation.objects.filter(room_type='Solo').exclude(occupied_status='Yes')
+    room_type = 'Solo'
 
-class SoloDormDetailView(LoginRequiredMixin, FormMixin, DetailView):
-    model = DormAccommodation
+
+class SoloDormDetailView(LoginRequiredMixin, DormDetailMixin, DetailView):
     template_name = 'details_solo.html'
-    context_object_name = 'dorm'
-    form_class = BookingStatusForm
-    
-    
-    def get_success_url(self):
-        return reverse('success')
 
-    def get_context_data(self, **kwargs):
-        # Add the form to the template context
-        context = super().get_context_data(**kwargs)
-        context['form'] = self.get_form()
-        return context
 
-    def post(self, request, *args, **kwargs):
-        # Handle the form submission
-        self.object = self.get_object()  # Fetch the dorm object
-        form = self.get_form()
-        if form.is_valid():
-            try:
-                booking = form.save(commit=False)
-                booking.dorm_id = self.object 
-                booking.user_id = request.user 
-                booking.amount = self.object.price  # Set the amount to the dorm price
-                booking.save()
-                return self.form_valid(form)
-            except Exception:
-                logger.exception("Error saving booking for dorm %s", self.object.pk)
-            return self.form_invalid(form)
-        else:
-            logger.info("Invalid booking form: %s", form.errors.as_json())
-            return self.form_invalid(form)
-        
 class BookingStatusListView(LoginRequiredMixin, ListView):
     model = BookingStatus
     template_name = 'booking_status.html'
@@ -120,8 +91,23 @@ class SuccessPageView(TemplateView):
     template_name = 'success.html'
 
 
-def _bookable_on_chain(dorm):
-    return stellar.is_enabled() and dorm.chain_dorm_id is not None and dorm.occupied_status != 'Yes'
+def _on_chain(dorm):
+    return stellar.is_enabled() and dorm.is_active and dorm.is_on_stellar
+
+
+def _booking_block_reason(dorm, user):
+    """Why Django refuses to start a Stellar booking, or None if it may go ahead.
+
+    Checked only before the wallet signs. Once a payment is on-chain, submit
+    always records it: the contract has already enforced capacity.
+    """
+    if not _on_chain(dorm):
+        return 'This dorm cannot be booked with Stellar.'
+    if dorm.is_fully_booked:
+        return 'This dorm is fully booked.'
+    if not dorm.allows_gender(getattr(user, 'gender', '')):
+        return f'This dorm is {dorm.get_gender_policy_display().lower()}.'
+    return None
 
 
 def _read_json(request):
@@ -137,8 +123,9 @@ def stellar_prepare_booking(request, pk):
     """Build the unsigned `book` transaction for the student's wallet to sign."""
     dorm = get_object_or_404(DormAccommodation, pk=pk)
     address = _read_json(request).get('address')
-    if not _bookable_on_chain(dorm):
-        return JsonResponse({'error': 'This dorm cannot be booked with Stellar.'}, status=400)
+    reason = _booking_block_reason(dorm, request.user)
+    if reason:
+        return JsonResponse({'error': reason}, status=400)
     if not stellar.is_valid_address(address):
         return JsonResponse({'error': 'Invalid Stellar wallet address.'}, status=400)
 
@@ -157,7 +144,7 @@ def stellar_submit_booking(request, pk):
     dorm = get_object_or_404(DormAccommodation, pk=pk)
     data = _read_json(request)
     address, signed_xdr = data.get('address'), data.get('signed_xdr')
-    if not _bookable_on_chain(dorm):
+    if not _on_chain(dorm):
         return JsonResponse({'error': 'This dorm cannot be booked with Stellar.'}, status=400)
     if not stellar.is_valid_address(address) or not signed_xdr:
         return JsonResponse({'error': 'Missing wallet address or signed transaction.'}, status=400)
@@ -174,19 +161,34 @@ def stellar_submit_booking(request, pk):
     # Waitlisted even if it filled the room: BookingStatus.save() then
     # approves every waitlisted booking together, mirroring the contract.
     book_status = 'Waitlisted' if dorm.room_type == 'Shared' else chain_status
-    booking, _ = BookingStatus.objects.get_or_create(
-        chain_booking_id=chain_booking_id,
-        defaults={
-            'user_id': request.user,
-            'dorm_id': dorm,
-            'amount': dorm.price,
-            'book_status': book_status,
-            'reference_payment': tx_hash[:6].upper(),
-            'wallet_address': address,
-            'tx_hash': tx_hash,
-        },
-    )
-    booking.refresh_from_db()
+    with transaction.atomic():
+        waitlisted_before = set(
+            BookingStatus.objects.filter(dorm_id=dorm, book_status='Waitlisted').values_list('pk', flat=True)
+        )
+        booking, created = BookingStatus.objects.get_or_create(
+            chain_booking_id=chain_booking_id,
+            defaults={
+                'user_id': request.user,
+                'dorm_id': dorm,
+                'amount': dorm.price,
+                'book_status': book_status,
+                'reference_payment': tx_hash[:6].upper(),
+                'wallet_address': address,
+                'tx_hash': tx_hash,
+            },
+        )
+        booking.refresh_from_db()
+        if created:
+            # Bookings this transaction approved: the booking itself, plus
+            # everyone who was waitlisted if it filled a shared room.
+            released = []
+            if booking.book_status == 'Approved':
+                released = list(
+                    BookingStatus.objects.filter(
+                        pk__in=waitlisted_before | {booking.pk}, book_status='Approved'
+                    ).order_by('pk')
+                )
+            ledger.record_booking(booking=booking, user=request.user, tx_hash=tx_hash, released_bookings=released)
     if booking.book_status == 'Approved':
         messages.success(request, "Payment received on Stellar! Your booking is approved.")
     else:
