@@ -6,6 +6,7 @@
          data-prepare-url="{% url 'stellar_prepare_booking' dorm.pk %}"
          data-submit-url="{% url 'stellar_submit_booking' dorm.pk %}"
          data-network-passphrase="{{ stellar_network_passphrase }}"
+         data-linked-address="{{ linked_wallet }}"
          data-csrf="{{ csrf_token }}">
         <p class="text-uppercase small mb-2" style="letter-spacing: 0.1em; opacity: 0.75;">Pay on-chain</p>
         <h3 class="h4 fw-bold mb-2">Pay {{ dorm.price_xlm_display }} XLM with Stellar</h3>
@@ -14,10 +15,10 @@
         {% else %}
         <p class="mb-3" style="opacity: 0.85;">Your payment is held in the DormMatch smart contract until the room fills, then everyone is approved together. Until then you can cancel for a refund.</p>
         {% endif %}
-        <button type="button" class="btn btn-light px-4 py-2 fw-semibold" data-stellar-pay>Connect Freighter &amp; Pay</button>
+        <p class="small mb-3" style="opacity: 0.75;">Paying from your linked wallet <code class="text-light">{{ linked_wallet|slice:":6" }}…{{ linked_wallet|slice:"-4:" }}</code></p>
+        <button type="button" class="btn btn-light px-4 py-2 fw-semibold" data-stellar-pay>Pay with your wallet</button>
         <div data-stellar-status class="small mt-3" role="status" aria-live="polite"></div>
     </div>
 </div>
-<script src="https://cdn.jsdelivr.net/npm/@stellar/freighter-api@6.0.1/build/index.min.js"></script>
-<script src="{% static 'js/stellar-booking.js' %}"></script>
+<script type="module" src="{% static 'js/stellar-wallet.js' %}"></script>
 {% endif %}

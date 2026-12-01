@@ -8,6 +8,7 @@ from django.http import JsonResponse
 from django.shortcuts import get_object_or_404
 from django.views.decorators.http import require_POST
 from django.db import transaction
+from accounts.models import profile_of
 from . import ledger, stellar
 import json
 import logging
@@ -42,7 +43,7 @@ class DormDetailMixin:
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         dorm = self.object
-        context['gender_ok'] = dorm.allows_gender(getattr(self.request.user, 'gender', ''))
+        context['gender_ok'] = dorm.allows_gender(_gender(self.request.user))
         # Booking is Stellar-only: same checks as the prepare endpoint.
         context['can_book'] = _booking_block_reason(dorm, self.request.user) is None
         return context
@@ -59,7 +60,7 @@ class WaitlistDormDetailView(LoginRequiredMixin, DormDetailMixin, DetailView):
         context = super().get_context_data(**kwargs)
         context['users_with_same_dorm'] = BookingStatus.objects.filter(
             dorm_id=self.object, book_status="Waitlisted"
-        ).select_related('user_id')
+        ).select_related('user_id__customer_profile')
         return context
 
 
@@ -91,6 +92,11 @@ class SuccessPageView(TemplateView):
     template_name = 'success.html'
 
 
+def _gender(user):
+    profile = profile_of(user)
+    return profile.gender if profile else ''
+
+
 def _on_chain(dorm):
     return stellar.is_enabled() and dorm.is_active and dorm.is_on_stellar
 
@@ -105,8 +111,26 @@ def _booking_block_reason(dorm, user):
         return 'This dorm cannot be booked with Stellar.'
     if dorm.is_fully_booked:
         return 'This dorm is fully booked.'
-    if not dorm.allows_gender(getattr(user, 'gender', '')):
+    if not dorm.allows_gender(_gender(user)):
         return f'This dorm is {dorm.get_gender_policy_display().lower()}.'
+    if not _bound_wallet(user):
+        return 'Link your Stellar wallet before booking.'
+    return None
+
+
+def _bound_wallet(user):
+    """The verified Stellar address linked to this account, or None."""
+    profile = profile_of(user)
+    return profile.stellar_address if profile and profile.has_verified_wallet else None
+
+
+def _wallet_mismatch(user, address):
+    """Why `address` may not pay for this user's booking, or None."""
+    bound = _bound_wallet(user)
+    if not bound:
+        return 'Link your Stellar wallet before booking.'
+    if address != bound:
+        return f'Switch your wallet to the linked account {bound[:6]}…{bound[-4:]} and try again.'
     return None
 
 
@@ -126,8 +150,9 @@ def stellar_prepare_booking(request, pk):
     reason = _booking_block_reason(dorm, request.user)
     if reason:
         return JsonResponse({'error': reason}, status=400)
-    if not stellar.is_valid_address(address):
-        return JsonResponse({'error': 'Invalid Stellar wallet address.'}, status=400)
+    mismatch = _wallet_mismatch(request.user, address)
+    if mismatch:
+        return JsonResponse({'error': mismatch}, status=400)
 
     try:
         xdr = stellar.build_booking_transaction(address, dorm.chain_dorm_id)
@@ -146,8 +171,13 @@ def stellar_submit_booking(request, pk):
     address, signed_xdr = data.get('address'), data.get('signed_xdr')
     if not _on_chain(dorm):
         return JsonResponse({'error': 'This dorm cannot be booked with Stellar.'}, status=400)
-    if not stellar.is_valid_address(address) or not signed_xdr:
-        return JsonResponse({'error': 'Missing wallet address or signed transaction.'}, status=400)
+    if not signed_xdr:
+        return JsonResponse({'error': 'Missing signed transaction.'}, status=400)
+    # Only the wallet bound to this account may pay; submit_booking_transaction
+    # then checks the signed call is exactly `book` from that address.
+    mismatch = _wallet_mismatch(request.user, address)
+    if mismatch:
+        return JsonResponse({'error': mismatch}, status=400)
 
     try:
         chain_booking_id, tx_hash, chain_status = stellar.submit_booking_transaction(

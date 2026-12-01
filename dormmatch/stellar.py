@@ -1,7 +1,7 @@
 """Integration with the DormMatchBooking Soroban contract (see blockchain/).
 
 Students pay from their own Stellar wallet: the server builds an unsigned
-`book` transaction, the browser signs it with Freighter, and the server
+`book` transaction, the student's linked wallet signs it (via StellarWalletsKit), and the server
 submits it and confirms the booking on-chain. The contract approves or
 waitlists the booking by itself. Admin actions (list dorm, decline as
 moderation) are signed with STELLAR_ADMIN_SECRET.

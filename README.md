@@ -38,7 +38,7 @@ Finding student housing and compatible roommates is often slow and uncertain. **
 
 <p align="center">
   <img src="docs/screenshots/stellar-payment.png" alt="Booking with a Stellar wallet" width="640"><br>
-  <em>Pay instantly from a Freighter wallet on Stellar. (Screenshot predates the removal of the QR option.)</em>
+  <em>Pay instantly from a Stellar wallet. (Screenshot predates the removal of the QR option.)</em>
 </p>
 
 ---
@@ -69,7 +69,8 @@ Finding student housing and compatible roommates is often slow and uncertain. **
 - **Shared dorms with waitlisting.** Join a shared room's waitlist. When the waitlist reaches the room's capacity, every waitlisted booking is approved automatically.
 - **Booking status tracking.** Students see each booking's state: *Waitlisted → Approved*, or *Cancelled / Declined* with a refund.
 - **Admin dashboard.** Built on the Django admin, with validation rules that enforce room capacity and room-type constraints.
-- **Stellar wallet payments.** Students pay in XLM from their [Freighter](https://www.freighter.app/) wallet. A Soroban smart contract approves the booking by itself: solo rooms instantly, shared rooms once they fill. Until then the payment is held in escrow.
+- **Verified wallets.** Students link a Stellar wallet once by signing a one-time challenge (SEP-53), so the server knows they really own it. Wallets connect through [StellarWalletsKit](https://github.com/Creit-Tech/Stellar-Wallets-Kit): Freighter (now Varial), xBull, Albedo and others.
+- **Stellar wallet payments.** Students pay in XLM from their linked wallet. A Soroban smart contract approves the booking by itself: solo rooms instantly, shared rooms once they fill. Until then the payment is held in escrow.
 - **On-chain admin actions.** Admins list dorms on-chain and can decline (refund) a waitlisted booking as moderation, right from the Django admin.
 - **Demo data.** One command loads sample dorms, students, and bookings.
 
@@ -81,7 +82,7 @@ Finding student housing and compatible roommates is often slow and uncertain. **
 | Frontend       | Django Templates, Bootstrap 5, custom CSS    |
 | Database       | SQLite (development), PostgreSQL (production)|
 | Media          | Pillow (dorm images)                         |
-| Blockchain     | Python `stellar-sdk`, Freighter wallet API   |
+| Blockchain     | Python `stellar-sdk`, StellarWalletsKit      |
 | Smart contract | Rust, `soroban-sdk`, Stellar CLI             |
 | Deployment     | gunicorn, WhiteNoise, Render                 |
 | CI             | GitHub Actions                               |
@@ -247,16 +248,21 @@ The contract also emits events (`DormListed`, `BookingRequested`, `BookingStatus
 The Django app is connected to the contract through `dormmatch/stellar.py`, which uses the Python [`stellar-sdk`](https://github.com/StellarCN/py-stellar-base).
 
 ```
- Browser (Freighter)           Django server                 Stellar network
- ───────────────────           ─────────────                 ───────────────
- Connect wallet ─────────────▶ build `book` tx (simulated) ─▶ RPC
- Sign tx in Freighter ◀─────── unsigned XDR
+ Browser (wallet)              Django server                 Stellar network
+ ────────────────              ─────────────                 ───────────────
+ Link wallet (once):
+ Connect wallet ─────────────▶ issue one-time challenge
+ Sign message (free) ────────▶ verify signature, save stellar_address
+ Each booking:
+ Pay ────────────────────────▶ check it's the linked wallet,
+                               build `book` tx (simulated) ─▶ RPC
+ Sign tx in wallet ◀────────── unsigned XDR
  Signed XDR ─────────────────▶ check it's the exact call ──▶ submit, wait for success
                                read booking on-chain ◀──────
  Redirect to success ◀──────── save BookingStatus (tx hash)
 ```
 
-The server only submits the exact `book` call it prepared, for the same contract, student, and dorm. Any other signed transaction is rejected.
+The server only accepts payment from the wallet linked to the account, and only submits the exact `book` call it prepared, for the same contract, student, and dorm. Any other signed transaction is rejected. Wallet binding lives in `accounts/wallet.py` and the browser side in `static/js/stellar-wallet.js`.
 
 **To enable it**, set these in `.env`:
 
@@ -265,7 +271,7 @@ STELLAR_CONTRACT_ID=CAL63BMZARZE3HLVBKFTKIB3MTP7TI5DMZXPFGLQDBIVBNTY4AMQOVIN
 STELLAR_ADMIN_SECRET=S...   # contract admin key, for the admin actions (listing, declining)
 ```
 
-Then give a dorm a **price in XLM** and an **on-chain dorm ID** in the Django admin, or select it and run **List selected dorms on Stellar**. Its booking page will show a **Connect Freighter & Pay** button. Students need the [Freighter](https://www.freighter.app/) extension set to *Testnet* and a funded account (use the Friendbot in Freighter).
+Then give a dorm a **price in XLM** and an **on-chain dorm ID** in the Django admin, or select it and run **List selected dorms on Stellar**. Students link their wallet from **My Bookings**, then the booking page shows a **Pay with your wallet** button. They need a Stellar wallet such as the [Freighter](https://www.freighter.app/) (Varial) extension set to *Testnet* and a funded account (use the Friendbot in the wallet).
 
 **Admin actions** on bookings paid with Stellar:
 

@@ -1,0 +1,26 @@
+{% load static %}
+{# Link a Stellar wallet to the account (one-time signed challenge). Uses `linked_wallet` from the context processor. #}
+<div id="wallet-connect" class="card border-0 shadow-sm mb-4 text-dark text-start"
+     data-challenge-url="{% url 'wallet_challenge' %}"
+     data-verify-url="{% url 'wallet_verify' %}"
+     data-network-passphrase="{{ stellar_network_passphrase }}"
+     data-csrf="{{ csrf_token }}">
+    <div class="card-body">
+        {% if linked_wallet %}
+        <h2 class="h5 fw-bold mb-1">Stellar wallet linked</h2>
+        <p class="mb-2">
+            <code>{{ linked_wallet|slice:":6" }}…{{ linked_wallet|slice:"-4:" }}</code>
+            <span class="badge bg-success align-middle ms-1">Verified</span>
+            <a class="ms-2 small" href="{{ stellar_explorer_url }}/account/{{ linked_wallet }}" target="_blank" rel="noopener">View on Stellar Expert</a>
+        </p>
+        <p class="small text-muted mb-2">Bookings can only be paid from this wallet.</p>
+        <button type="button" class="btn btn-outline-dark btn-sm" data-wallet-connect>Link a different wallet</button>
+        {% else %}
+        <h2 class="h5 fw-bold mb-1">Link your Stellar wallet</h2>
+        <p class="mb-2">Before booking, prove you own your wallet by signing a one-time message. Signing is free and doesn't move any XLM.</p>
+        <button type="button" class="btn btn-dark btn-sm px-3" style="background-color: #152238;" data-wallet-connect>Connect wallet</button>
+        {% endif %}
+        <p data-wallet-status class="small mt-2 mb-0 text-muted" role="status" aria-live="polite"></p>
+    </div>
+</div>
+<script type="module" src="{% static 'js/stellar-wallet.js' %}"></script>

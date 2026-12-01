@@ -55,10 +55,12 @@
             {% for booking in users_with_same_dorm %}
             <div class="col-lg-6 col-md-6 mb-4">
                 <div class="bg-light rounded shadow-lg p-3 text-dark">
-                    <p><strong>Age:</strong> {{ booking.user_id.age }}</p>
-                    <p><strong>Gender:</strong> {{ booking.user_id.gender }}</p>
-                    <p><strong>School:</strong> {{ booking.user_id.school }}</p>
-                    <p><strong>Program:</strong> {{ booking.user_id.degree_program }}</p>
+                    {% with profile=booking.user_id.customer_profile %}
+                    <p><strong>Age:</strong> {{ profile.age|default:"—" }}</p>
+                    <p><strong>Gender:</strong> {{ profile.gender }}</p>
+                    <p><strong>School:</strong> {{ profile.school }}</p>
+                    <p><strong>Program:</strong> {{ profile.degree_program }}</p>
+                    {% endwith %}
                 </div>
             </div>
             {% endfor %}

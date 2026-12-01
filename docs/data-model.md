@@ -56,8 +56,8 @@
 | 12 | **Money uses `DecimalField(max_digits=20, decimal_places=7)`.** | XLM has 7 decimal places (stroops). Never use floats for money. |
 | 13 | **A `ForPayment` hold with a locked quote** comes before the on-chain payment: 10 minutes, bed reserved, XLM price fixed. | Stops two students racing for the last bed in the UI, and gives the student a clear, fixed price while they sign. |
 | 14 | **`Refunded` is not a booking status.** Refunds are `StellarTransaction` rows; the booking says why it ended (`Cancelled` or `Declined`). | Avoids duplicating the ledger and keeps the reason visible. |
-| 15 | **Wallets are bound by a signed one-time challenge** before any booking. | A public key from the browser proves nothing; the signature proves the student controls the wallet. |
-| 16 | **StellarWalletsKit replaces the direct Freighter API.** | One integration for Freighter now and other Stellar wallets later. |
+| 15 | **Wallets are bound by a signed one-time challenge** before any booking, using SEP-53 message signing. Booking only accepts the bound wallet. | A public key from the browser proves nothing; the signature proves the student controls the wallet. |
+| 16 | **StellarWalletsKit replaces the direct Freighter API.** | One integration for Freighter (now branded Varial) and other Stellar wallets. |
 
 ---
 
@@ -199,7 +199,7 @@ Student details. One-to-one with `CustomUser`; only students have a row.
 | --- | --- | --- | --- |
 | `id` | `BigAutoField(primary_key=True)` | new | |
 | `user` | `OneToOneField(CustomUser, on_delete=CASCADE, related_name="customer_profile")` | new | |
-| `middle_initial` | `CharField(max_length=3, blank=True)` + letters-only validator, saved uppercase | new | **Pending confirmation** (see [Open decisions](#open-decisions)). Stored without a period. |
+| `middle_initial` | `CharField(max_length=3, blank=True)` + letters-only validator, saved uppercase | new | Stored without a period; up to 3 letters, matching `LandOwner`. |
 | `suffix` | `CharField(max_length=10, choices=SUFFIX_CHOICES, blank=True)` | changed | Moved from `CustomUser`; `blank=True` instead of `null=True` (Django convention for text). |
 | `birthday` | `DateField(null=True, blank=True)` | changed | Moved. `age` becomes a property here. |
 | `gender` | `CharField(max_length=20, choices=GENDER_CHOICES)` | changed | Moved. Used for the soft `gender_policy` check. |
@@ -403,7 +403,7 @@ All steps are triggered by the student. There is no admin step.
 | 3 | **Locked quote:** a `Booking` is created inside `transaction.atomic()` with `select_for_update()` on the dorm row, so two students can't take the last bed at once. `amount_xlm` = current `price_xlm`; `quote_expires_at` = now + 10 minutes | Django | `ForPayment` |
 | 4 | Quote page shows the locked price, a countdown, the roommate match and the refund rule | Django | `ForPayment` |
 | 5 | Server builds the unsigned `book()` transaction for the bound wallet address | Django → Stellar RPC | `ForPayment` |
-| 6 | Student signs in their wallet through **StellarWalletsKit** (Freighter) | Browser | `ForPayment` |
+| 6 | Student signs in their wallet through **StellarWalletsKit** (Freighter/Varial or another Stellar wallet) | Browser | `ForPayment` |
 | 7 | Server checks the hold hasn't expired and the signer is the bound address, then submits | Django → Stellar | `ForPayment` |
 | 8 | Contract result is mirrored, and `StellarTransaction` rows are written | Django | `Waitlisted` or `Approved` |
 
@@ -465,25 +465,27 @@ The contract works like a locked box in the middle:
 
 ## Wallet binding
 
-Links a Stellar public key to the logged-in account by proving the student controls the wallet. Wallets connect through **StellarWalletsKit**, which replaces the direct `@stellar/freighter-api` calls used today and lets other Stellar wallets work later without code changes.
+Links a Stellar public key to the logged-in account by proving the student controls the wallet. Wallets connect through **StellarWalletsKit** 2.8.0 (loaded from esm.sh as an ES module), which replaced the direct `@stellar/freighter-api` calls and lets other Stellar wallets work without code changes. Freighter appears in the kit as **Varial**, its new name.
 
 | # | Step | Where |
 | --- | --- | --- |
 | 1 | Student clicks "Connect wallet"; StellarWalletsKit opens the wallet picker and returns the public key | Browser |
-| 2 | Browser asks for a challenge for that address | `POST /wallet/challenge/` (login required) |
-| 3 | Server creates a `WalletChallenge` (random nonce, 5-minute expiry) and returns the challenge to sign | Django |
-| 4 | Student signs the challenge in their wallet | Browser (StellarWalletsKit) |
-| 5 | Browser sends the signature back | `POST /wallet/verify/` (login required) |
+| 2 | Browser asks for a challenge for that address | `POST /accounts/wallet/challenge/` (login required) |
+| 3 | Server creates a `WalletChallenge` (random nonce, 5-minute expiry) and returns the message to sign: account, address, network passphrase, nonce and expiry | Django |
+| 4 | Student signs the message in their wallet (`signMessage`); free, no transaction | Browser (StellarWalletsKit) |
+| 5 | Browser sends the nonce and signature back | `POST /accounts/wallet/verify/` (login required) |
 | 6 | Server checks: challenge belongs to this user, not expired, not used; marks it used; **verifies the signature against the claimed public key** | Django |
 | 7 | Only if every check passes: set `CustomerProfile.stellar_address` and `wallet_verified_at` | Django |
 
-**Signature method:** a **SEP-10-style challenge transaction**. The server builds a transaction that contains the nonce (in a `manage_data` operation) and is never submitted; the wallet signs it with `signTransaction`; the server verifies the signature with the Stellar SDK. This is supported by every Stellar wallet. Signing a plain message (`signMessage`) is simpler but must be confirmed for the exact Freighter and StellarWalletsKit versions before relying on it.
+**Signature method:** **SEP-53 message signing.** The wallet signs the plain-text message with `signMessage` (supported by StellarWalletsKit 2.8.0 and `@stellar/freighter-api` 6.0); the server checks it with `stellar_sdk` `Keypair.verify_message()`. The server rebuilds the message from the `WalletChallenge` row rather than trusting text from the browser. Code: `accounts/wallet.py`, `static/js/stellar-wallet.js`. A SEP-10-style challenge transaction remains the fallback for any wallet that can't sign messages.
+
+**After binding:** the booking prepare and submit endpoints reject any address other than the bound `stellar_address`, and the booking pages ask students without a bound wallet to link one first.
 
 **Security rules:**
 - Nonces are single-use, expire after 5 minutes, and are tied to the logged-in user.
 - The challenge must be for the current network (testnet passphrase), so a signature can't be replayed elsewhere.
 - Changing a bound wallet requires a fresh challenge; an address already bound to another account is rejected (`unique`).
-- Rate-limit `/wallet/challenge/` per user.
+- Rate-limit `/accounts/wallet/challenge/` per user: at most 5 challenges in 10 minutes, counted in the database (an in-memory cache doesn't work on Vercel's serverless functions).
 - Never trust a public key sent from the browser without a verified signature.
 
 ---
@@ -535,6 +537,8 @@ Each phase is its own branch and pull request with tests. Production (Supabase) 
 | 6 | **Roommate matching:** `RoommatePreference`, quiz, scores on waitlist pages | Low (additive) |
 | 7 | **UI redesign:** approved design system applied page by page | Low |
 
+**Status: phase 3 done.** `CustomerProfile` and `WalletChallenge` added (`accounts` migrations 0002 and 0003, which copy every user's student fields into a profile); signup, the gender check, the waitlist resident details and the admin read the profile; the old `CustomUser` columns stay until phase 5. Wallet binding is live, and booking requires the bound wallet.
+
 **Already done today:** bookings are linked directly to `CustomUser` (`BookingStatus.user_id`), so no ownership refactor is needed.
 
 Historical QR-era bookings are kept as records with an empty `chain_booking_id`.
@@ -545,12 +549,10 @@ Historical QR-era bookings are kept as records with an empty `chain_booking_id`.
 
 | Decision | Current assumption |
 | --- | --- |
-| Add `middle_initial` to `CustomerProfile` (to match `LandOwner`)? | Included, pending confirmation. |
 | Will landowners ever log in? | No for the showcase; `LandOwner.user` stays empty. |
 | Should the contract pay landowners directly instead of one treasury? | No (would need a contract change). |
 | Roommate quiz questions: swap any for Filipino dorm life (curfew, cooking in the room)? | Current six questions. |
 | How long should a `ForPayment` hold last? | 10 minutes. |
-| Wallet signature method: SEP-10-style challenge transaction or `signMessage`? | Challenge transaction (works with every wallet); revisit once StellarWalletsKit's `signMessage` support is confirmed. |
 
 ---
 
