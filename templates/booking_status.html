@@ -10,6 +10,10 @@
             <p class="lead text-muted">Track your booking history and current status here.</p>
         </div>
 
+        {% if stellar_enabled and user.customer_profile %}
+        <div class="mx-auto" style="max-width: 720px;">{% include "partials/wallet_connect.html" %}</div>
+        {% endif %}
+
         {% if booking_status %}
         <div class="booking-list">
             {% for booking in booking_status %}

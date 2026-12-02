@@ -3,10 +3,10 @@ from django.db import models
 from django.db.models import Count, Q
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
-from django.core.validators import RegexValidator
 from django.utils.timezone import now
 
 from accounts.models import CustomUser
+from accounts.validators import middle_initial_validator, ph_mobile_validator
 
 # Booking statuses that occupy a bed. A ForPayment hold only counts while its
 # quote has not expired (see taken_beds_q).
@@ -18,8 +18,6 @@ GENDERS_BY_POLICY = {
     'Men': {'Cisgender Male', 'Transgender Male'},
 }
 
-middle_initial_validator = RegexValidator(r'^[A-Za-z]{0,3}$', 'Use up to 3 letters, without a period.')
-ph_mobile_validator = RegexValidator(r'^(\+639|09)\d{9}$', 'Use a PH mobile number like 09171234567 or +639171234567.')
 
 
 def taken_beds_q(prefix=''):

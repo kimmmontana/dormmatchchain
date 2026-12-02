@@ -13,6 +13,8 @@ from django.urls import reverse
 from django.utils import timezone
 from stellar_sdk import Keypair, scval
 
+from accounts.models import CustomerProfile
+
 from . import stellar
 from .models import BookingStatus, DormAccommodation, LandOwner, StellarTransaction
 
@@ -28,10 +30,14 @@ def make_dorm(room_type="Shared", capacity=2, **kwargs):
     )
 
 
-def make_user(username, gender="Cisgender Female"):
-    return get_user_model().objects.create_user(
-        username=username, email=f"{username}@example.com", password="pw", gender=gender
+def make_user(username, gender="Cisgender Female", wallet=None):
+    """A student account with a CustomerProfile; `wallet` binds a verified address."""
+    user = get_user_model().objects.create_user(username=username, email=f"{username}@example.com", password="pw")
+    CustomerProfile.objects.create(
+        user=user, gender=gender, contact_number="09171234567", school="UST", degree_program="BS",
+        stellar_address=wallet, wallet_verified_at=timezone.now() if wallet else None,
     )
+    return user
 
 
 def make_booking(user, dorm, status="Verify"):
@@ -301,8 +307,8 @@ class StellarEnvelopeCheckTests(TestCase):
 class StellarBookingViewTests(TestCase):
     def setUp(self):
         self.dorm = make_dorm("Shared", 2, chain_dorm_id=2, price_xlm=Decimal("0.5"))
-        self.user = make_user("alice")
         self.address = Keypair.random().public_key
+        self.user = make_user("alice", wallet=self.address)
         self.client.force_login(self.user)
 
     def post(self, name, body):
@@ -478,7 +484,8 @@ class BookingChecksTests(TestCase):
         self.address = Keypair.random().public_key
 
     def login(self, gender="Cisgender Female"):
-        user = make_user(f"student{get_user_model().objects.count()}", gender=gender)
+        self.address = Keypair.random().public_key
+        user = make_user(f"student{get_user_model().objects.count()}", gender=gender, wallet=self.address)
         self.client.force_login(user)
         return user
 
@@ -556,10 +563,14 @@ class LedgerTests(TestCase):
         self.address = Keypair.random().public_key
 
     def submit(self, dorm, user, chain_id, tx_hash, status):
+        profile = user.customer_profile
+        if not profile.stellar_address:
+            profile.stellar_address, profile.wallet_verified_at = Keypair.random().public_key, timezone.now()
+            profile.save()
         self.client.force_login(user)
         with patch("dormmatch.stellar.submit_booking_transaction", return_value=(chain_id, tx_hash, status)):
             return self.client.post(reverse("stellar_submit_booking", args=[dorm.pk]),
-                                    json.dumps({"address": self.address, "signed_xdr": "S"}),
+                                    json.dumps({"address": profile.stellar_address, "signed_xdr": "S"}),
                                     content_type="application/json")
 
     def rows(self):
@@ -693,3 +704,80 @@ class BookingStatusBadgeTests(TestCase):
         response = self.client.get(reverse("booking-status"))
         for status, css in expected.items():
             self.assertContains(response, f'{css}{" text-dark" if css != "bg-danger" else ""}">{status}</span>')
+
+
+@override_settings(STELLAR_CONTRACT_ID=CONTRACT_ID)
+class BoundWalletBookingTests(TestCase):
+    """Phase 3: only the verified wallet linked to the account can pay."""
+
+    def setUp(self):
+        self.dorm = make_dorm("Shared", 2, chain_dorm_id=2, price_xlm=Decimal("0.5"))
+        self.bound = Keypair.random().public_key
+
+    def post(self, name, address):
+        body = {"address": address, "signed_xdr": "S"}
+        return self.client.post(reverse(name, args=[self.dorm.pk]), json.dumps(body), content_type="application/json")
+
+    @patch("dormmatch.stellar.build_booking_transaction")
+    def test_prepare_requires_a_linked_wallet(self, build):
+        self.client.force_login(make_user("nowallet"))
+        response = self.post("stellar_prepare_booking", self.bound)
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["error"], "Link your Stellar wallet before booking.")
+        build.assert_not_called()
+
+    @patch("dormmatch.stellar.build_booking_transaction")
+    def test_prepare_rejects_a_different_wallet(self, build):
+        self.client.force_login(make_user("maria", wallet=self.bound))
+        response = self.post("stellar_prepare_booking", Keypair.random().public_key)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("Switch your wallet", response.json()["error"])
+        build.assert_not_called()
+
+    @patch("dormmatch.stellar.submit_booking_transaction")
+    def test_submit_rejects_a_different_wallet(self, submit):
+        self.client.force_login(make_user("maria", wallet=self.bound))
+        response = self.post("stellar_submit_booking", Keypair.random().public_key)
+        self.assertEqual(response.status_code, 400)
+        submit.assert_not_called()
+        self.assertFalse(BookingStatus.objects.exists())
+
+    @patch("dormmatch.stellar.submit_booking_transaction")
+    def test_submit_requires_a_linked_wallet(self, submit):
+        self.client.force_login(make_user("nowallet"))
+        self.assertEqual(self.post("stellar_submit_booking", self.bound).status_code, 400)
+        submit.assert_not_called()
+
+    @patch("dormmatch.stellar.build_booking_transaction", return_value="XDR")
+    def test_prepare_accepts_the_linked_wallet(self, build):
+        self.client.force_login(make_user("maria", wallet=self.bound))
+        self.assertEqual(self.post("stellar_prepare_booking", self.bound).status_code, 200)
+        build.assert_called_once_with(self.bound, 2)
+
+    def test_detail_page_asks_to_link_a_wallet(self):
+        self.client.force_login(make_user("nowallet"))
+        response = self.client.get(reverse("waitlist_detail", args=[self.dorm.pk]))
+        self.assertContains(response, "Link your wallet to book")
+        self.assertContains(response, 'id="wallet-connect"')
+        self.assertNotContains(response, 'id="stellar-pay"')
+
+    def test_detail_page_shows_pay_panel_with_linked_wallet(self):
+        self.client.force_login(make_user("maria", wallet=self.bound))
+        response = self.client.get(reverse("waitlist_detail", args=[self.dorm.pk]))
+        self.assertContains(response, 'id="stellar-pay"')
+        self.assertContains(response, f'data-linked-address="{self.bound}"')
+        self.assertNotContains(response, "freighter-api")
+
+    def test_gender_check_reads_the_profile(self):
+        self.dorm.gender_policy = "Men"
+        self.dorm.save()
+        self.client.force_login(make_user("maria", gender="Cisgender Female", wallet=self.bound))
+        self.assertEqual(self.post("stellar_prepare_booking", self.bound).json()["error"], "This dorm is men only.")
+
+    def test_waitlist_shows_resident_profile_details(self):
+        resident = make_user("paolo", gender="Cisgender Male")
+        make_booking(resident, self.dorm, status="Waitlisted")
+        self.client.force_login(make_user("maria", wallet=self.bound))
+        response = self.client.get(reverse("waitlist_detail", args=[self.dorm.pk]))
+        self.assertContains(response, "Cisgender Male")
+        self.assertContains(response, "UST")

@@ -48,9 +48,10 @@
 
                                     <h2 class="auth-group-title">Personal details</h2>
                                     <div class="row g-3 mb-4">
-                                        <div class="col-md-5">{% include 'partials/form_field.html' with field=form.first_name %}</div>
+                                        <div class="col-md-4">{% include 'partials/form_field.html' with field=form.first_name %}</div>
+                                        <div class="col-md-2">{% include 'partials/form_field.html' with field=form.middle_initial %}</div>
                                         <div class="col-md-4">{% include 'partials/form_field.html' with field=form.last_name %}</div>
-                                        <div class="col-md-3">{% include 'partials/form_field.html' with field=form.suffix %}</div>
+                                        <div class="col-md-2">{% include 'partials/form_field.html' with field=form.suffix %}</div>
                                         <div class="col-md-4">{% include 'partials/form_field.html' with field=form.birthday %}</div>
                                         <div class="col-md-4">{% include 'partials/form_field.html' with field=form.gender %}</div>
                                         <div class="col-md-4">{% include 'partials/form_field.html' with field=form.contact_number %}</div>
