@@ -100,10 +100,10 @@ dormmatchchain/
 ├── templates/           # HTML templates (home, listings, details, status)
 ├── static/              # CSS, JS, images, Bootstrap vendor files
 ├── blockchain/          # Stellar Soroban smart contract workspace
-│   ├── contracts/dorm-booking/src/
-│   │   ├── lib.rs       # DormMatchBooking contract
-│   │   └── test.rs      # Contract unit tests
-│   └── deployments/testnet.json
+│   ├── contracts/dorm-booking/src/   # DormMatchBooking (live app, frozen)
+│   ├── contracts/dorm-escrow/src/    # DormEscrow: lib.rs, test.rs, demo.rs
+│   ├── scripts/deploy-dorm-escrow.sh # Reproducible testnet deploy + fee run
+│   └── deployments/     # testnet.json, dorm-escrow-testnet.json
 ├── docs/screenshots/
 ├── build.sh             # Render build script
 ├── render.yaml          # Render Blueprint
@@ -217,7 +217,44 @@ There is no admin approval step: the smart contract decides. Approved bookings a
 
 ## Smart Contract (Stellar / Soroban)
 
-The `blockchain/` folder contains **`DormMatchBooking`**, a Soroban smart contract for the Stellar network. It applies the same booking rules as the Django app and handles payments trustlessly.
+### DormEscrow (testnet)
+
+**Contract ID: [`CAY6XZGIXJD4J7CFKYB4M5IHLFCUIKWWGF6I2IXLYCVPYWC7CNZE3XTN`](https://stellar.expert/explorer/testnet/contract/CAY6XZGIXJD4J7CFKYB4M5IHLFCUIKWWGF6I2IXLYCVPYWC7CNZE3XTN)**, initialized with the native XLM Stellar Asset Contract (`CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC`).
+
+`DormEscrow` holds group deposits for a room. The operator opens a **pod** (1 seat for Solo, up to 4 for Shared) with a deposit amount and a deadline; each student deposits exactly that amount for one seat. The operator **releases** a full pod and receives every deposit. If the deadline passes first, or the operator **cancels**, each student **refunds** their own deposit. Nobody else can move a deposit: the admin has no powers after `init`.
+
+| Function | Signed by | Rule |
+| --- | --- | --- |
+| `init(admin, token)` | admin | Once only |
+| `open_pod(operator, room_id, capacity, deposit, deadline)` | operator | Returns the pod ID |
+| `deposit(student, pod_id, amount)` | student | Exact amount, before the deadline, one seat each |
+| `release(pod_id)` | operator | Full pods only |
+| `cancel_pod(pod_id)` | operator | Any pod not released or cancelled |
+| `refund(student, pod_id)` | depositor | Cancelled or expired pods only |
+| `get_pod`, `get_seat` | anyone | Read-only |
+
+Measured testnet fees (what the network charged, from `blockchain/deployments/dorm-escrow-testnet.json`):
+
+| Call | Fee (XLM) | Transaction |
+| --- | --- | --- |
+| `upload` (WASM) | 1.8783213 | [fb4517b1…](https://stellar.expert/explorer/testnet/tx/fb4517b1680ef153a1349c2bd929d6d620ef25450a66a264da3043d1f41d6931) |
+| `deploy` | 0.0029598 | [5b8306c0…](https://stellar.expert/explorer/testnet/tx/5b8306c09501025dcf43b468b102cdaff23aa0ebff44ec0ac62548683325a7c8) |
+| `init` | 30.3814291 | [b556ac7f…](https://stellar.expert/explorer/testnet/tx/b556ac7f3f68108852397c975fdb1d7afc585b0e61966055a19a6632cae4f41a) |
+| `open_pod` | 0.1776955 | [daa8984b…](https://stellar.expert/explorer/testnet/tx/daa8984b5dc1f229caa31388531f58b1bd71b342c28bbfcff198d553c301a388) |
+| `deposit` | 0.1208225 | [7f27f704…](https://stellar.expert/explorer/testnet/tx/7f27f704172c9b9e79f70a8973b044338a5231f08082d3a00b8bea6aefd67780) |
+| `deposit` (fills the pod) | 0.1438902 | [9386f1ea…](https://stellar.expert/explorer/testnet/tx/9386f1ea88d2b127a11bf84dbd3324e9227c9da5b298ed7c3e574879e8dddcc6) |
+| `release` | 0.0024756 | [4f593eb8…](https://stellar.expert/explorer/testnet/tx/4f593eb807eea6892f6549e79aaedaf68705d962fc3a22c94f85b2bbf156e4ff) |
+| `cancel_pod` | 0.0036536 | [67d51d18…](https://stellar.expert/explorer/testnet/tx/67d51d180cac5051f6102d71b2117b466f58bf00d6a97cea4f965a844e3b8e55) |
+| `refund` | 0.0010149 | [7d9ce39e…](https://stellar.expert/explorer/testnet/tx/7d9ce39ec8f336484a2a9decbc9b768f02a1f76199e8709d2478d71795e81f5f) |
+| `get_pod`, `get_seat` | free | read-only simulation |
+
+`init` is a one-time cost: almost all of it is refundable-resource rent that keeps the contract code and instance alive for 120 days. `open_pod` and `deposit` include rent for the new pod and seat entries. A full shared room (one `open_pod`, four `deposit`, one `release`) costs about 0.69 XLM in fees.
+
+Reproduce: `blockchain/scripts/deploy-dorm-escrow.sh` (tests, builds, deploys, initializes, then calls every entry point once). Narrated demo: `cd blockchain && cargo test -p dorm-escrow demo -- --ignored --nocapture`.
+
+### DormMatchBooking (live app)
+
+The `blockchain/` folder also contains **`DormMatchBooking`**, a Soroban smart contract for the Stellar network. It applies the same booking rules as the Django app and handles payments trustlessly.
 
 ### How it works
 
