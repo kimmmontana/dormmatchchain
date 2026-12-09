@@ -1,0 +1,88 @@
+{
+  "network": "testnet",
+  "networkPassphrase": "Test SDF Network ; September 2015",
+  "rpcUrl": "https://soroban-testnet.stellar.org",
+  "contract": "DormEscrow",
+  "contractId": "CAY6XZGIXJD4J7CFKYB4M5IHLFCUIKWWGF6I2IXLYCVPYWC7CNZE3XTN",
+  "wasmHash": "f52abcaf8fe8fdb17dcfb94fc3f0a9d313d7d282397115fe60a5974bd69c369d",
+  "admin": "GAMQ46K2HEBNQBUJFLPK7QKJM6B6ZCEVGQQPZFTMFIXPNRNKLPOJEFQG",
+  "token": {
+    "asset": "native (XLM)",
+    "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC"
+  },
+  "depositPerSeatStroops": 5000000,
+  "deployedAt": "2026-12-09T22:16:43Z",
+  "note": "Fees are what the network charged (fee_charged). Fee-run pods use room IDs 9001 and 9002. get_pod and get_seat are read-only and free.",
+  "transactions": [
+    {
+      "call": "upload",
+      "txHash": "fb4517b1680ef153a1349c2bd929d6d620ef25450a66a264da3043d1f41d6931",
+      "feeChargedStroops": 18783213,
+      "feeChargedXlm": "1.8783213",
+      "ledger": 6166177
+    },
+    {
+      "call": "deploy",
+      "txHash": "5b8306c09501025dcf43b468b102cdaff23aa0ebff44ec0ac62548683325a7c8",
+      "feeChargedStroops": 29598,
+      "feeChargedXlm": "0.0029598",
+      "ledger": 6166178
+    },
+    {
+      "call": "init",
+      "txHash": "b556ac7f3f68108852397c975fdb1d7afc585b0e61966055a19a6632cae4f41a",
+      "feeChargedStroops": 303814291,
+      "feeChargedXlm": "30.3814291",
+      "ledger": 6166179
+    },
+    {
+      "call": "open_pod",
+      "txHash": "daa8984b5dc1f229caa31388531f58b1bd71b342c28bbfcff198d553c301a388",
+      "feeChargedStroops": 1776955,
+      "feeChargedXlm": "0.1776955",
+      "ledger": 6166182
+    },
+    {
+      "call": "deposit_filling",
+      "txHash": "9386f1ea88d2b127a11bf84dbd3324e9227c9da5b298ed7c3e574879e8dddcc6",
+      "feeChargedStroops": 1438902,
+      "feeChargedXlm": "0.1438902",
+      "ledger": 6166183
+    },
+    {
+      "call": "release",
+      "txHash": "4f593eb807eea6892f6549e79aaedaf68705d962fc3a22c94f85b2bbf156e4ff",
+      "feeChargedStroops": 24756,
+      "feeChargedXlm": "0.0024756",
+      "ledger": 6166184
+    },
+    {
+      "call": "open_pod_shared",
+      "txHash": "e705315bb1ae3adad3d5afdd59dd025da9158f78002ab674a2bf75051e60d896",
+      "feeChargedStroops": 1776955,
+      "feeChargedXlm": "0.1776955",
+      "ledger": 6166185
+    },
+    {
+      "call": "deposit",
+      "txHash": "7f27f704172c9b9e79f70a8973b044338a5231f08082d3a00b8bea6aefd67780",
+      "feeChargedStroops": 1208225,
+      "feeChargedXlm": "0.1208225",
+      "ledger": 6166186
+    },
+    {
+      "call": "cancel_pod",
+      "txHash": "67d51d180cac5051f6102d71b2117b466f58bf00d6a97cea4f965a844e3b8e55",
+      "feeChargedStroops": 36536,
+      "feeChargedXlm": "0.0036536",
+      "ledger": 6166187
+    },
+    {
+      "call": "refund",
+      "txHash": "7d9ce39ec8f336484a2a9decbc9b768f02a1f76199e8709d2478d71795e81f5f",
+      "feeChargedStroops": 10149,
+      "feeChargedXlm": "0.0010149",
+      "ledger": 6166188
+    }
+  ]
+}

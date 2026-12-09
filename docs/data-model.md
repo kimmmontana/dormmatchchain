@@ -43,21 +43,28 @@
 | # | Decision | Reason |
 | --- | --- | --- |
 | 1 | **Stellar (XLM) is the only payment method.** QR/GCash payments are removed. | DormMatch is a blockchain showcase. The contract verifies payment, so no manual reference checking is needed. |
-| 2 | **No admin step to verify bookings.** The contract decides every status. | With on-chain payment there is nothing left for an admin to verify. Automation is the core of the smart-contract story. |
+| 2 | **No admin step to verify bookings.** The contract decides every status; the only manual on-chain steps are the operator's `open_pod`, `release` and `cancel_pod` (decision 18). | With on-chain payment there is nothing left for an admin to verify. Automation is the core of the smart-contract story. |
 | 3 | **The blockchain is the source of truth; Django is the mirror.** | The contract holds the escrow and booking state. Django adds what should not live on-chain: photos, descriptions, profiles, owners, matching. |
 | 4 | **`CustomUser` is not renamed.** Student details move to a new `CustomerProfile`. | `CustomUser` is the `AUTH_USER_MODEL`; renaming it mid-project is the riskiest possible migration. The profile pattern gives the same separation safely. |
 | 5 | **One `Dormitory` table** (no separate building/room tables). | Simpler. One row = one bookable listing. Owner and address may repeat across listings, which is acceptable at this scale. |
 | 6 | **Booking and transaction log are separate tables.** | One booking has several on-chain effects (escrow, release, refund) and failed attempts have no booking at all. |
 | 7 | **Counts are calculated, never stored.** `num_waitlist` and `occupied_status` are removed. | Stored counts drift out of sync. Beds left and room status are derived from `Booking` rows. |
-| 8 | **Approved is final.** | Once a room fills, escrowed XLM is released to the treasury; the contract rejects later cancels/declines. |
+| 8 | **Released is final.** *(Revised for `DormEscrow`.)* | Once the operator releases a full pod, the deposits are paid out; the contract rejects later cancels and refunds. |
 | 9 | **Gender policy is a soft check in Django, by gender identity.** "Women only" admits Cisgender and Transgender Female; "Men only" admits Cisgender and Transgender Male; Non-Binary students book "All genders" dorms. | The contract does not know a student's gender. Django blocks the booking before a transaction is built. |
 | 10 | **Roommate matching is opt-in and calculated on the fly.** Scores are never stored. | Avoids stale scores and keeps personal lifestyle data minimal. |
 | 11 | **No personal data on-chain.** Only wallet addresses go to Stellar. | Privacy. |
 | 12 | **Money uses `DecimalField(max_digits=20, decimal_places=7)`.** | XLM has 7 decimal places (stroops). Never use floats for money. |
 | 13 | **A `ForPayment` hold with a locked quote** comes before the on-chain payment: 10 minutes, bed reserved, XLM price fixed. | Stops two students racing for the last bed in the UI, and gives the student a clear, fixed price while they sign. |
-| 14 | **`Refunded` is not a booking status.** Refunds are `StellarTransaction` rows; the booking says why it ended (`Cancelled` or `Declined`). | Avoids duplicating the ledger and keeps the reason visible. |
+| 14 | **`Refunded` is a booking status.** *(Reversed for the 30-day plan.)* A booking moves to `Refunded` once its refund transaction is verified; the refund is also a `StellarTransaction` row. | The 30-day plan requires `Cancelled` and `Refunded` states. With pods, a refund has only two causes (deadline passed, pod cancelled), and the pod status shows which. |
 | 15 | **Wallets are bound by a signed one-time challenge** before any booking, using SEP-53 message signing. Booking only accepts the bound wallet. | A public key from the browser proves nothing; the signature proves the student controls the wallet. |
 | 16 | **StellarWalletsKit replaces the direct Freighter API.** | One integration for Freighter (now branded Varial) and other Stellar wallets. |
+| 17 | **A pod is one round of filling a room** in the `DormEscrow` contract: capacity 1 (Solo) or 4 (Shared), a deposit amount and a deadline. A room has at most one open pod; after release or cancel the operator opens a new pod for the same room. | One simple, contract-enforced rule set. Reusing rooms is how the validation reaches five full pods with few rooms. |
+| 18 | **The operator signs `open_pod`, `release` and `cancel_pod`.** Release needs a full pod; the deposits go to the operator address stored on the pod. For the sprint the operator is the DormMatch team, with one operator wallet, using a staff "My pods" page. | Same rule for solo and shared rooms. Storing the operator per pod lets each landowner get their own wallet later without changing the contract. |
+| 19 | **Refunds only after the deadline or a cancellation**, claimed by each depositor for their own seat. Students cannot leave a pod early. | One rule, enforced by the contract; it is what the escrow promises the other students. |
+| 20 | **No admin powers after `init`; no signing key on the server.** The deploy key lives only in the deploy script on the developer's machine. Every deposit, release, refund and pod action is signed in a wallet. | Nobody, including DormMatch, can move a deposit outside the rules. Nothing secret is stored on Vercel. |
+| 21 | **Booking statuses: `Pending` → `ForPayment` → `Paid` → `Refunded`, plus `Cancelled` and `Expired`.** `Waitlisted`, `Approved` and `Declined` are retired. "Waiting for roommates" and "Confirmed" are labels read from the pod's status. | Exactly the 30-day plan's states plus the hold's expiry. Released is a pod status, so the booking table stays small. |
+| 22 | **Prices stay in PHP, converted at one fixed demonstration rate** (PHP per XLM, a setting). The quote saves the XLM amount and the rate used. The token is **native XLM** through its Stellar Asset Contract. | Matches the 30-day plan. Native XLM means no trustlines; testers fund wallets with Friendbot. |
+| 23 | **`DormMatchBooking` is frozen.** Its bookings stay as history; new bookings use `DormEscrow` only. | No migration of on-chain state. |
 
 ---
 
@@ -519,7 +526,29 @@ File: `blockchain/contracts/dorm-booking/src/lib.rs`
 
 **Status: done (phase 1).** 18 contract tests passing. With phase 2's fresh start the contract was redeployed as `CAL63BMZARZE3HLVBKFTKIB3MTP7TI5DMZXPFGLQDBIVBNTY4AMQOVIN`, listing the four sample dorms from `dormmatch/sample_listings.py` as #1 to #4 (see `blockchain/deployments/testnet.json`). Production uses whichever ID is set as `STELLAR_CONTRACT_ID` in Vercel.
 
-Payout still goes to the single `treasury` address. Paying landowners directly would need an owner address per dorm and a change to `release()`.
+Payout still goes to the single `treasury` address. `DormMatchBooking` is frozen (decision 23); `DormEscrow` below replaces it.
+
+### `DormEscrow` (phase 4)
+
+**Status: deployed to testnet** as `CAY6XZGIXJD4J7CFKYB4M5IHLFCUIKWWGF6I2IXLYCVPYWC7CNZE3XTN` (see `blockchain/deployments/dorm-escrow-testnet.json` and the README fee table). 31 contract tests passing. The live app still uses `DormMatchBooking` until phase 5.
+
+File: `blockchain/contracts/dorm-escrow/src/lib.rs`. Deposits are held in the token set by `init` (the native XLM Stellar Asset Contract on testnet).
+
+| Entry point | Signed by | Rule |
+| --- | --- | --- |
+| `init(admin, token)` | admin | Once only (`AlreadyInitialized`). The admin has no powers afterwards. |
+| `open_pod(operator, room_id, capacity, deposit, deadline) -> pod_id` | operator | Capacity 1–4, deposit > 0, deadline in the future. `room_id` is the database room ID. |
+| `deposit(student, pod_id, amount)` | student | Pod Open and before the deadline; `amount` must equal the pod's deposit; one seat per student. The last seat marks the pod Full. |
+| `release(pod_id)` | the pod's operator | Pod Full. Every deposit goes to the operator; the pod becomes Released (final). |
+| `cancel_pod(pod_id)` | the pod's operator | Any pod not yet Released or Cancelled. |
+| `refund(student, pod_id)` | the depositor | Pod Cancelled, or Expired (Open past its deadline). Returns only that student's deposit, once. |
+| `get_pod(pod_id)`, `get_seat(pod_id, student)` | — | Read-only. `get_pod` reports `Expired` for an Open pod past its deadline. |
+
+Pod statuses: `Open`, `Full`, `Released`, `Cancelled`, and `Expired` (derived, never stored). Seat statuses: `Deposited`, `Refunded`. Events: `pod_opened`, `deposited`, `released`, `pod_cancelled`, `refunded`. Pods and seats are persistent entries extended to 120 days on every write. Typed errors are listed in the `Error` enum.
+
+Deploy with `blockchain/scripts/deploy-dorm-escrow.sh`: it tests, builds, uploads, deploys and initializes the contract, then calls every entry point once and writes the contract ID and the charged fee per call to `blockchain/deployments/dorm-escrow-testnet.json`.
+
+**Known limitation:** a Full pod can only be released or cancelled by its operator. If the operator never acts, the deposits stay in the contract. Acceptable for the testnet sprint, where the operator is the DormMatch team.
 
 ---
 
@@ -532,10 +561,12 @@ Each phase is its own branch and pull request with tests. Production (Supabase) 
 | 1 | **Contract:** automated `book`, `cancel` from Waitlisted, remove `Verify` and admin approvals, update tests, redeploy to testnet | Medium (contract redeploy) |
 | 2 | **Core models and live listings:** add `StellarTransaction`, `gender_policy`, `is_active`, `DormitoryImage`, `LandOwner` and `Dormitory.owner`; add `ForPayment`, `Cancelled` and `Expired` statuses and `quote_expires_at` by migration; listing, solo and waitlist pages show live price, occupancy, `beds_left` and gender policy, show full rooms as "Fully booked", and the unused `dev_*` templates are deleted. **Also:** bookings write basic ledger rows (escrow, release, refund; no fees or balances yet); prices show XLM with PHP as a reference line; the **QR payment option is removed from the site** (booking is Stellar-only; the QR columns are dropped in phase 5); sample Philippine listings via `reset_listings` | Low (additive) |
 | 3 | **`CustomerProfile` split and wallet binding:** create the profile and copy student fields from `CustomUser`; add `WalletChallenge`; replace the direct Freighter API with **StellarWalletsKit**; build the challenge/verify endpoints | Medium (data migration, security-sensitive) |
-| 4 | **Booking flow:** room selection → pre-checks → `ForPayment` hold with locked quote → sign via StellarWalletsKit → submit → mirror the result and write ledger rows; `expire_holds` command | Medium (core flow) |
-| 5 | **Renames and cleanup:** `DormAccommodation` → `Dormitory`, `BookingStatus` → `Booking`, `book_status` → `status`; drop `num_waitlist`, `occupied_status`, `Verify`, QR fields, PHP `price`/`amount`; remove old `CustomUser` profile columns | Medium (only after 1–4 are verified) |
-| 6 | **Roommate matching:** `RoommatePreference`, quiz, scores on waitlist pages | Low (additive) |
-| 7 | **UI redesign:** approved design system applied page by page | Low |
+| 4 | **`DormEscrow` contract (week 2):** new Soroban contract with `init`, `open_pod`, `deposit`, `release`, `refund`, `cancel_pod`, `get_pod`, `get_seat`; unit tests for valid and invalid transitions; reproducible deploy script; measured fee per entry point. No production change | Low (new contract only) |
+| 5 | **Booking flow on `DormEscrow` (week 3):** `Pending` → `ForPayment` hold with locked PHP/XLM quote → balance pre-flight → build, simulate, sign and submit `deposit` in the browser → Django verifies the finalized transaction (unique tx hash) → `Paid`; operator Release/Cancel and student Refund through the same pipeline; receipts and pod seats read from the contract; remove `STELLAR_ADMIN_SECRET`; `expire_holds` command | Medium (core flow, production cutover) |
+| 6 | **Validation (week 4):** testnet end-to-end tests, transaction-monitoring command with ledger metadata, technical and deposit-check guides, demo video, tester cohort | Low |
+| 7 | **Renames and cleanup:** `DormAccommodation` → `Dormitory`, `BookingStatus` → `Booking`, `book_status` → `status`; drop `num_waitlist`, `occupied_status`, `Verify`, QR fields, retired statuses and `DormMatchBooking` fields; remove old `CustomUser` profile columns. The PHP `price` stays (decision 22) | Medium (only after 1–6 are verified) |
+| 8 | **Roommate matching:** `RoommatePreference`, quiz, scores on waitlist pages (after the sprint) | Low (additive) |
+| 9 | **UI redesign:** approved design system applied page by page (after the sprint) | Low |
 
 **Status: phase 3 done.** `CustomerProfile` and `WalletChallenge` added (`accounts` migrations 0002 and 0003, which copy every user's student fields into a profile); signup, the gender check, the waitlist resident details and the admin read the profile; the old `CustomUser` columns stay until phase 5. Wallet binding is live, and booking requires the bound wallet.
 
@@ -549,8 +580,9 @@ Historical QR-era bookings are kept as records with an empty `chain_booking_id`.
 
 | Decision | Current assumption |
 | --- | --- |
-| Will landowners ever log in? | No for the showcase; `LandOwner.user` stays empty. |
-| Should the contract pay landowners directly instead of one treasury? | No (would need a contract change). |
+| Will landowners ever log in? | No for the sprint; the DormMatch team acts as operator (decision 18). |
+| Should landowners get their own operator wallets? | Later. `DormEscrow` already pays the operator stored on each pod, so no contract change is needed. |
+| Default pod deadline? | 7 days; short deadlines for refund tests. |
 | Roommate quiz questions: swap any for Filipino dorm life (curfew, cooking in the room)? | Current six questions. |
 | How long should a `ForPayment` hold last? | 10 minutes. |
 
