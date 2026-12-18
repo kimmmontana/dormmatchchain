@@ -10,6 +10,7 @@
 
     <dl class="row mb-0">
       <dt class="col-sm-4">Deposit</dt><dd class="col-sm-8">{{ booking.amount_xlm_display }} XLM</dd>
+      <dt class="col-sm-4">Held by</dt><dd class="col-sm-8 small">DormEscrow contract {% include "partials/escrow_contract_link.html" %}</dd>
       <dt class="col-sm-4">Pod status</dt>
       <dd class="col-sm-8">
         {{ pod.display_status }}

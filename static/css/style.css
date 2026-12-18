@@ -220,3 +220,5 @@
 .escrow-receipt { border-top: 1px solid #e3e7ee; margin-top: 1rem; padding-top: 1rem; }
 .escrow-receipt dt { font-weight: 600; }
 .escrow-receipt dd { word-break: break-all; }
+.escrow-contract-id { word-break: break-all; color: inherit; }
+.escrow-panel a { color: #9ecbff; }

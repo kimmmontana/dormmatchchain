@@ -17,6 +17,7 @@
       {% include "partials/wallet_connect.html" %}
     </div>
     {% else %}
+    <p class="small mb-1">Escrow contract: {% include "partials/escrow_contract_link.html" %}</p>
     <p class="small mb-4">Signing as operator wallet <code>{{ operator_wallet }}</code> · <a href="{{ stellar_explorer_url }}/account/{{ operator_wallet }}" target="_blank" rel="noopener">View on StellarExpert</a></p>
     {% endif %}
 

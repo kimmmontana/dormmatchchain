@@ -558,3 +558,12 @@ class ReleasedRoomTests(EscrowEndpointTestCase):
         self.assertIn(f"/tx/{H3}", page)
         self.assertIn("Cisgender Male", page)
         self.assertNotIn("data-escrow-action", page)
+
+
+class ContractIdShownTests(EscrowEndpointTestCase):
+    @patch.object(escrow, "get_pod", return_value={"status": "Open", "seats_taken": 0, "seats_refunded": 0, "capacity": 2})
+    def test_contract_id_links_to_stellarexpert_on_room_and_receipt(self, get_pod):
+        link = f"/contract/{ESCROW_ID}"
+        self.assertIn(link, self.client.get(reverse("waitlist_detail", args=[self.dorm.pk])).content.decode())
+        self.paid_booking()
+        self.assertIn(link, self.client.get(reverse("booking-status")).content.decode())

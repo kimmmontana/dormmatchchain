@@ -22,6 +22,7 @@
         <div><dt>Status</dt><dd>{{ pod_seats.status }}</dd></div>
         <div><dt>Deposits close</dt><dd>{{ pod.deadline|date:"M j, g:i A" }}</dd></div>
       </dl>
+      <p class="small escrow-muted mb-2">Escrow contract: {% include "partials/escrow_contract_link.html" %}</p>
       <p class="small escrow-muted mb-3">
         {% if pod_seats.from_contract %}Seat count read live from the contract.{% else %}Seat count from our verified records (the contract couldn't be reached).{% endif %}
         Your deposit stays in the contract until every seat is paid. If the room doesn't fill by the deadline, or the operator cancels, you take it back yourself.

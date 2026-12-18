@@ -23,6 +23,9 @@ Every action was started from the real app pages. The browser built the contract
 | 5 | deposit (fills pod) | Ben | #19 | 1 XLM | 0.3008441 XLM | 6313537 | [3747da0d…](https://stellar.expert/explorer/testnet/tx/3747da0d8f3129b43e5b55ca2e09b3bca3e6c3934150eaa2c1c0cb3315d53077) |
 | 6 | release | operator | #19 | 2 XLM to operator | 0.0049451 XLM | 6313547 | [5a8e7214…](https://stellar.expert/explorer/testnet/tx/5a8e72142f5449d39f633a2c64a42b46bed5ce5c9b30fd634617f7623fcf3a82) |
 | 7 | refund | Ana | #20 | 1 XLM back to Ana | 0.0010181 XLM | 6313635 | [c377d3bf…](https://stellar.expert/explorer/testnet/tx/c377d3bfb0acc9d4d5d2e215d24b7788784a1eed35d2a8998d4c04775ba6ba6f) |
+| 8 | open_pod (for the screenshots) | operator | #21 | — | 0.4447471 XLM | 6313775 | [9598d08e…](https://stellar.expert/explorer/testnet/tx/9598d08eaa444196715ab473dce10aa087ad13293e5575ecfea538f46b8ea157) |
+
+Every hash can also be checked on SDF's Horizon, for example `https://horizon-testnet.stellar.org/transactions/<hash>` shows `"successful": true`, the ledger and `fee_charged`.
 
 ## Final state: database vs contract
 
@@ -49,3 +52,9 @@ In `docs/screenshots/week3/`:
 | `w3-05-operator-pod-released.jpg` | Operator page: pod #19 under Closed pods, Released |
 | `w3-06-refund-button-pod-expired.jpg` | Ana's bookings: pod #19 Released (confirmed), pod #20 Expired with the Refund button |
 | `w3-07-receipt-refunded.jpg` | Ana's pod #20 seat Refunded, with deposit and refund hashes |
+| `w3-08-operator-contract-id.jpg` | Operator page showing the escrow contract ID and the operator wallet |
+| `w3-09-room-open-pod-contract-id.jpg` | Room page for open pod #21 with the contract ID, seat status and Pay button |
+| `w3-10-receipt-contract-id.jpg` | Receipt showing the deposit "Held by" the DormEscrow contract ID, pod Released, verified deposit hash |
+| `w3-11-horizon-release-tx-successful.png` | Transaction status of the release on SDF Horizon: `successful: true`, ledger 6313547, fee 49451 stroops |
+
+StellarExpert's testnet pages were returning "not found" for every transaction and for the contract during this session (its API still answered), so the transaction-status screenshot uses Horizon. The StellarExpert links above are correct and can be re-captured when the site recovers.
