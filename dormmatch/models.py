@@ -9,8 +9,9 @@ from accounts.models import CustomUser
 from accounts.validators import middle_initial_validator, ph_mobile_validator
 
 # Booking statuses that occupy a bed. A ForPayment hold only counts while its
-# quote has not expired (see taken_beds_q).
-BED_STATUSES = ('Waitlisted', 'Approved')
+# quote has not expired (see taken_beds_q). Waitlisted and Approved come from
+# the retired DormMatchBooking contract; Paid is a verified DormEscrow deposit.
+BED_STATUSES = ('Waitlisted', 'Approved', 'Paid')
 
 # Who may book a gendered dorm, by the gender chosen at signup.
 GENDERS_BY_POLICY = {
@@ -18,6 +19,13 @@ GENDERS_BY_POLICY = {
     'Men': {'Cisgender Male', 'Transgender Male'},
 }
 
+
+
+def xlm_display(amount):
+    """XLM without trailing zeros, e.g. 0.5 instead of 0.5000000."""
+    if amount is None:
+        return ""
+    return f"{amount:f}".rstrip("0").rstrip(".")
 
 
 def taken_beds_q(prefix=''):
@@ -166,9 +174,7 @@ class DormAccommodation(models.Model):
     @property
     def price_xlm_display(self):
         """XLM price without trailing zeros, e.g. 0.5 instead of 0.5000000."""
-        if self.price_xlm is None:
-            return ""
-        return f"{self.price_xlm:f}".rstrip("0").rstrip(".")
+        return xlm_display(self.price_xlm)
 
     def get_waitlisted_count(self):
         #Calculate the number of waitlisted users for this dorm.
@@ -206,11 +212,72 @@ class DormAccommodation(models.Model):
         super().save(*args, **kwargs)
         
 
+class Pod(models.Model):
+    """One round of filling a room in the DormEscrow contract.
+
+    Mirrors the contract's Pod. The contract is the source of truth: `status`
+    is only updated from verified transactions, and Expired is never stored
+    (an Open pod past its deadline is Expired, as in the contract's get_pod).
+    """
+
+    STATUS_CHOICES = [
+        ('Open', 'Open'),
+        ('Full', 'Full'),
+        ('Released', 'Released'),
+        ('Cancelled', 'Cancelled'),
+    ]
+
+    dorm = models.ForeignKey(DormAccommodation, on_delete=models.PROTECT, related_name='pods')
+    chain_pod_id = models.PositiveBigIntegerField(unique=True, help_text="The pod's ID in the DormEscrow contract.")
+    operator_address = models.CharField(max_length=56, help_text='Wallet that opened the pod and is paid on release.')
+    capacity = models.PositiveSmallIntegerField()
+    deposit_xlm = models.DecimalField(max_digits=20, decimal_places=7, help_text='Exact deposit per seat.')
+    deadline = models.DateTimeField(help_text='Deposits are accepted strictly before this time.')
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default='Open')
+    # Each pod-level transaction is verified once; unique hashes make it idempotent.
+    open_tx_hash = models.CharField(max_length=64, unique=True)
+    release_tx_hash = models.CharField(max_length=64, unique=True, null=True, blank=True)
+    cancel_tx_hash = models.CharField(max_length=64, unique=True, null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-chain_pod_id']
+
+    def __str__(self):
+        return f"Pod #{self.chain_pod_id} · {self.dorm.dorm_name}"
+
+    @property
+    def deposit_display(self):
+        return xlm_display(self.deposit_xlm)
+
+    @property
+    def is_expired(self):
+        return self.status == 'Open' and self.deadline <= now()
+
+    @property
+    def display_status(self):
+        """The status as the contract reports it, Expired included."""
+        return 'Expired' if self.is_expired else self.status
+
+    @property
+    def takes_deposits(self):
+        return self.status == 'Open' and not self.is_expired
+
+    @property
+    def allows_refunds(self):
+        return self.status == 'Cancelled' or self.is_expired
+
+
 class BookingStatus(models.Model):
-    # Verify belongs to the old QR flow and is removed in phase 5.
+    # Verify belongs to the old QR flow. Waitlisted, Approved and Declined come
+    # from the retired DormMatchBooking contract and stay for history.
+    # DormEscrow bookings use ForPayment -> Paid -> Refunded, Cancelled, Expired.
     BOOKING_STATUS_CHOICES = [
         ('Verify', 'Verify'),
         ('ForPayment', 'For Payment'),
+        ('Paid', 'Paid'),
+        ('Refunded', 'Refunded'),
         ('Waitlisted', 'Waitlisted'),
         ('Approved', 'Approved'),
         ('Declined', 'Declined'),
@@ -233,6 +300,15 @@ class BookingStatus(models.Model):
     tx_hash = models.CharField(max_length=64, blank=True)
     # End of a ForPayment hold (locked quote). Used from phase 4.
     quote_expires_at = models.DateTimeField(null=True, blank=True)
+    # DormEscrow (phase 5): the pod this seat belongs to and the locked deposit.
+    pod = models.ForeignKey(Pod, null=True, blank=True, on_delete=models.PROTECT, related_name='bookings')
+    amount_xlm = models.DecimalField(max_digits=20, decimal_places=7, null=True, blank=True)
+    # Hash the browser reported, kept until verified so reconcile_escrow can retry it.
+    submitted_tx_hash = models.CharField(max_length=64, blank=True)
+    # Verified settlement hashes. Unique, so one payment can never count twice.
+    deposit_tx_hash = models.CharField(max_length=64, unique=True, null=True, blank=True)
+    refund_tx_hash = models.CharField(max_length=64, unique=True, null=True, blank=True)
+    verified_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         indexes = [models.Index(fields=['dorm_id', 'book_status'], name='booking_dorm_status_idx')]
@@ -240,6 +316,27 @@ class BookingStatus(models.Model):
     def __str__(self):
         # Define the string representation for the admin panel
         return f"{self.book_id}-BOOK-{self.dorm_id.room_type.upper()}"
+
+    @property
+    def amount_xlm_display(self):
+        return xlm_display(self.amount_xlm)
+
+    @property
+    def hold_lapsed(self):
+        """A ForPayment hold whose 10 minutes ran out with no payment reported."""
+        return (
+            self.book_status == 'ForPayment' and not self.submitted_tx_hash
+            and self.quote_expires_at is not None and self.quote_expires_at <= now()
+        )
+
+    @property
+    def status_label(self):
+        """What the student sees, without waiting for expire_holds to run."""
+        if self.hold_lapsed:
+            return 'Expired'
+        if self.book_status == 'ForPayment':
+            return 'Verifying payment' if self.submitted_tx_hash else 'Waiting for payment'
+        return self.get_book_status_display()
     
  
     def clean(self):
@@ -317,10 +414,20 @@ class StellarTransaction(models.Model):
     unique. Rows are an audit trail: every foreign key uses PROTECT.
     """
 
-    ACTION_CHOICES = [('book', 'Book'), ('cancel', 'Cancel'), ('decline', 'Decline')]
+    # book, cancel and decline are DormMatchBooking history; the rest are DormEscrow.
+    ACTION_CHOICES = [
+        ('book', 'Book'),
+        ('cancel', 'Cancel'),
+        ('decline', 'Decline'),
+        ('open_pod', 'Open pod'),
+        ('deposit', 'Deposit'),
+        ('release', 'Release'),
+        ('cancel_pod', 'Cancel pod'),
+        ('refund', 'Refund'),
+    ]
     TRANSFER_CHOICES = [
         ('escrow', 'Escrow (wallet → contract)'),
-        ('release', 'Release (contract → treasury)'),
+        ('release', 'Release (contract → operator)'),
         ('refund', 'Refund (contract → wallet)'),
         ('none', 'None'),
     ]
@@ -340,6 +447,7 @@ class StellarTransaction(models.Model):
         BookingStatus, null=True, blank=True, on_delete=models.PROTECT, related_name='transactions'
     )
     dorm = models.ForeignKey(DormAccommodation, on_delete=models.PROTECT, related_name='transactions')
+    pod = models.ForeignKey(Pod, null=True, blank=True, on_delete=models.PROTECT, related_name='transactions')
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='stellar_transactions',
         help_text='Who signed the transaction.',

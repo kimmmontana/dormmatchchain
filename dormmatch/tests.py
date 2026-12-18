@@ -16,7 +16,9 @@ from stellar_sdk import Keypair, scval
 from accounts.models import CustomerProfile
 
 from . import stellar
-from .models import BookingStatus, DormAccommodation, LandOwner, StellarTransaction
+from django.db import IntegrityError
+
+from .models import BookingStatus, DormAccommodation, LandOwner, Pod, StellarTransaction
 
 
 def make_dorm(room_type="Shared", capacity=2, **kwargs):
@@ -781,3 +783,63 @@ class BoundWalletBookingTests(TestCase):
         response = self.client.get(reverse("waitlist_detail", args=[self.dorm.pk]))
         self.assertContains(response, "Cisgender Male")
         self.assertContains(response, "UST")
+
+
+def make_pod(dorm, chain_pod_id=1, deadline_in=timedelta(days=7), **kwargs):
+    return Pod.objects.create(
+        dorm=dorm,
+        chain_pod_id=chain_pod_id,
+        operator_address=Keypair.random().public_key,
+        capacity=kwargs.pop("capacity", dorm.resident_capacity),
+        deposit_xlm=Decimal("0.5"),
+        deadline=timezone.now() + deadline_in,
+        open_tx_hash=kwargs.pop("open_tx_hash", f"{chain_pod_id:064x}"),
+        **kwargs,
+    )
+
+
+class PodModelTests(TestCase):
+    def setUp(self):
+        self.dorm = make_dorm()
+
+    def test_open_pod_before_deadline_takes_deposits(self):
+        pod = make_pod(self.dorm)
+        self.assertEqual(pod.display_status, "Open")
+        self.assertTrue(pod.takes_deposits)
+        self.assertFalse(pod.allows_refunds)
+
+    def test_open_pod_past_deadline_is_expired_and_refundable(self):
+        pod = make_pod(self.dorm, deadline_in=timedelta(seconds=-1))
+        self.assertEqual(pod.display_status, "Expired")
+        self.assertFalse(pod.takes_deposits)
+        self.assertTrue(pod.allows_refunds)
+
+    def test_cancelled_pod_allows_refunds(self):
+        pod = make_pod(self.dorm, status="Cancelled")
+        self.assertTrue(pod.allows_refunds)
+        self.assertFalse(pod.takes_deposits)
+
+    def test_full_and_released_pods_are_never_expired(self):
+        for i, status in enumerate(("Full", "Released"), start=1):
+            pod = make_pod(self.dorm, chain_pod_id=i, status=status, deadline_in=timedelta(seconds=-1))
+            self.assertEqual(pod.display_status, status)
+            self.assertFalse(pod.allows_refunds)
+
+    def test_deposit_tx_hash_can_be_used_once(self):
+        pod = make_pod(self.dorm)
+        user_a, user_b = make_user("a"), make_user("b")
+        common = dict(dorm_id=self.dorm, pod=pod, amount=1, book_status="Paid", reference_payment="ABCDEF")
+        BookingStatus.objects.create(user_id=user_a, deposit_tx_hash="f" * 64, **common)
+        # save() validates first; the database's unique rule backs it up.
+        with self.assertRaises(ValidationError):
+            BookingStatus.objects.create(user_id=user_b, deposit_tx_hash="f" * 64, **common)
+        other = BookingStatus.objects.create(user_id=user_b, **common)
+        with self.assertRaises(IntegrityError):
+            BookingStatus.objects.filter(pk=other.pk).update(deposit_tx_hash="f" * 64)
+
+    def test_unverified_bookings_share_an_empty_hash(self):
+        pod = make_pod(self.dorm)
+        for name in ("a", "b"):
+            BookingStatus.objects.create(user_id=make_user(name), dorm_id=self.dorm, pod=pod, amount=1,
+                                         book_status="ForPayment", reference_payment="ABCDEF")
+        self.assertEqual(pod.bookings.filter(deposit_tx_hash__isnull=True).count(), 2)

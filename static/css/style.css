@@ -187,3 +187,36 @@
     border-color: #152238;
     box-shadow: 0 0 0 0.2rem rgba(21, 34, 56, 0.15);
 }
+
+/* DormEscrow booking panel and receipts (phase 5) */
+.escrow-panel {
+    max-width: 640px;
+    width: 100%;
+    border: 1px solid rgba(255, 255, 255, 0.25);
+}
+.escrow-eyebrow {
+    font-family: "SFMono-Regular", Menlo, Consolas, monospace;
+    font-size: 0.85rem;
+    color: #5fd38d;
+}
+.escrow-muted { opacity: 0.85; }
+.escrow-seats { display: flex; justify-content: center; gap: 10px; }
+.escrow-seat {
+    width: 44px;
+    height: 12px;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.2);
+}
+.escrow-seat.is-paid { background: #5fd38d; }
+.escrow-facts {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px 32px;
+}
+.escrow-facts dt { font-weight: 400; font-size: 0.8rem; opacity: 0.75; }
+.escrow-facts dd { margin: 0; font-weight: 600; }
+.escrow-panel code { color: inherit; }
+.escrow-receipt { border-top: 1px solid #e3e7ee; margin-top: 1rem; padding-top: 1rem; }
+.escrow-receipt dt { font-weight: 600; }
+.escrow-receipt dd { word-break: break-all; }

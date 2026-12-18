@@ -1,0 +1,105 @@
+{% extends "base.html" %}
+
+{% block title %}Operator: Pods{% endblock %}
+
+{% block content %}
+<section class="py-5" style="background-color: #f9f9f9;">
+  <div class="container">
+    <div class="mb-4">
+      <p class="escrow-eyebrow mb-1">Operator · DormEscrow on Stellar testnet</p>
+      <h1 class="fw-bold">Pods</h1>
+      <p class="text-muted mb-0">Open a booking round (pod) for a room, release a full pod to collect its deposits, or cancel a pod so students can refund. Every action is signed in your operator wallet and verified on the ledger before this page updates.</p>
+    </div>
+
+    {% if not operator_wallet %}
+    <div class="mx-auto mb-4" style="max-width: 720px;">
+      <div class="alert alert-warning">Link the operator wallet to your account before running pods.</div>
+      {% include "partials/wallet_connect.html" %}
+    </div>
+    {% else %}
+    <p class="small mb-4">Signing as operator wallet <code>{{ operator_wallet }}</code> · <a href="{{ stellar_explorer_url }}/account/{{ operator_wallet }}" target="_blank" rel="noopener">View on StellarExpert</a></p>
+    {% endif %}
+
+    <div class="card border-0 shadow-sm mb-5">
+      <div class="table-responsive">
+        <table class="table align-middle mb-0">
+          <thead class="table-light">
+            <tr><th>Room</th><th>Seats · deposit</th><th style="min-width: 200px;">Current pod</th><th style="min-width: 280px;">Actions</th></tr>
+          </thead>
+          <tbody>
+            {% for row in rooms %}
+            {% with dorm=row.dorm pod=row.pod %}
+            <tr data-escrow-panel>
+              <td>
+                <strong>{{ dorm.dorm_name }}</strong><br>
+                <span class="small text-muted">Room #{{ dorm.pk }} · {{ dorm.room_type }}</span>
+              </td>
+              <td>{{ dorm.resident_capacity }} · {% if dorm.price_xlm %}{{ dorm.price_xlm_display }} XLM{% else %}<span class="text-danger">no XLM price</span>{% endif %}</td>
+              <td>
+                {% if pod %}
+                <a href="{{ stellar_explorer_url }}/tx/{{ pod.open_tx_hash }}" target="_blank" rel="noopener">Pod #{{ pod.chain_pod_id }}</a>
+                · <strong>{{ pod.display_status }}</strong><br>
+                <span class="small text-muted">{{ row.paid }} of {{ pod.capacity }} paid · deposits close {{ pod.deadline|date:"M j, g:i A" }}</span>
+                {% else %}
+                <span class="text-muted">None</span>
+                {% endif %}
+              </td>
+              <td>
+                {% if not operator_wallet %}
+                <span class="small text-muted">Link your wallet first.</span>
+                {% else %}
+                <div class="d-flex flex-wrap gap-2 align-items-center">
+                  {% if row.can_open %}
+                  <select class="form-select form-select-sm w-auto" data-escrow-deadline aria-label="Deposit deadline for {{ dorm.dorm_name }}">
+                    {% for seconds, label in deadlines %}<option value="{{ seconds }}">{{ label }}</option>{% endfor %}
+                  </select>
+                  <button type="button" class="btn btn-sm btn-primary" data-escrow-action="open-pod"
+                          data-room-id="{{ dorm.pk }}" data-capacity="{{ dorm.resident_capacity }}"
+                          data-deposit-stroops="{{ row.deposit_stroops }}"
+                          data-confirm-url="{% url 'escrow_open_pod' dorm.pk %}">Open pod</button>
+                  {% endif %}
+                  {% if pod and row.is_mine %}
+                    {% if pod.status == 'Full' %}
+                    <button type="button" class="btn btn-sm btn-success" data-escrow-action="release"
+                            data-pod-id="{{ pod.chain_pod_id }}" data-confirm-url="{% url 'escrow_release' pod.pk %}">Release {{ row.paid }} deposit{{ row.paid|pluralize }}</button>
+                    {% endif %}
+                    <button type="button" class="btn btn-sm btn-outline-danger" data-escrow-action="cancel"
+                            data-pod-id="{{ pod.chain_pod_id }}" data-confirm-url="{% url 'escrow_cancel' pod.pk %}">Cancel pod</button>
+                  {% elif pod %}
+                  <span class="small text-muted">Opened by another operator wallet ({{ pod.operator_address|slice:":6" }}…).</span>
+                  {% endif %}
+                </div>
+                {% endif %}
+                <p data-escrow-status class="small mt-2 mb-0" role="status" aria-live="polite"></p>
+              </td>
+            </tr>
+            {% endwith %}
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <h2 class="h4 fw-bold">Closed pods</h2>
+    {% if history %}
+    <div class="card border-0 shadow-sm">
+      <ul class="list-group list-group-flush">
+        {% for pod in history %}
+        <li class="list-group-item d-flex flex-wrap justify-content-between gap-2">
+          <span>Pod #{{ pod.chain_pod_id }} · {{ pod.dorm.dorm_name }} · <strong>{{ pod.status }}</strong></span>
+          <span class="small">
+            <a href="{{ stellar_explorer_url }}/tx/{{ pod.open_tx_hash }}" target="_blank" rel="noopener">opened</a>
+            {% if pod.release_tx_hash %} · <a href="{{ stellar_explorer_url }}/tx/{{ pod.release_tx_hash }}" target="_blank" rel="noopener">released</a>{% endif %}
+            {% if pod.cancel_tx_hash %} · <a href="{{ stellar_explorer_url }}/tx/{{ pod.cancel_tx_hash }}" target="_blank" rel="noopener">cancelled</a>{% endif %}
+          </span>
+        </li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% else %}
+    <p class="text-muted">No released or cancelled pods yet.</p>
+    {% endif %}
+  </div>
+</section>
+{% include "partials/escrow_config.html" %}
+{% endblock %}

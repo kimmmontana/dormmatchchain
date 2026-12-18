@@ -216,3 +216,12 @@ STELLAR_NETWORK_PASSPHRASE = os.environ.get("STELLAR_NETWORK_PASSPHRASE", "Test 
 STELLAR_EXPLORER_URL = os.environ.get("STELLAR_EXPLORER_URL", "https://stellar.expert/explorer/testnet")
 # Secret key of the contract admin; only needed for the Django admin actions.
 STELLAR_ADMIN_SECRET = os.environ.get("STELLAR_ADMIN_SECRET", "")
+
+# DormEscrow (phase 5, see dormmatch/escrow.py). Leave empty to keep the pod
+# flow off. Horizon is the fallback for transactions older than Soroban RPC's
+# ~7-day history; the token is the native XLM Stellar Asset Contract.
+STELLAR_ESCROW_CONTRACT_ID = os.environ.get("STELLAR_ESCROW_CONTRACT_ID", "")
+STELLAR_XLM_TOKEN_ID = os.environ.get(
+    "STELLAR_XLM_TOKEN_ID", "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC"
+)
+STELLAR_HORIZON_URL = os.environ.get("STELLAR_HORIZON_URL", "https://horizon-testnet.stellar.org")

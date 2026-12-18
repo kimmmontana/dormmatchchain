@@ -1,10 +1,14 @@
-{# The "Book This Dorm" section: Stellar payment only. Expects `dorm`, `can_book`, `gender_ok`. #}
+{# The "Book This Dorm" section. Expects `dorm`, `can_book`, `gender_ok`; with DormEscrow on, also the pod context from DormDetailMixin. #}
 <div class="text-center mb-4">
     <h2 class="display-5 fw-bold mb-4">Book This Dorm</h2>
-    {% if can_book %}<p class="fs-5 mb-4">Pay with XLM from your Stellar wallet. The DormMatch smart contract records your booking the moment the payment confirms.</p>{% endif %}
+    {% if escrow_enabled %}
+    <p class="fs-5 mb-4">Pay your deposit in XLM from your Stellar wallet. It's held by the DormEscrow smart contract, not by a person, and your booking turns Paid once our server verifies it on the ledger.</p>
+    {% elif can_book %}<p class="fs-5 mb-4">Pay with XLM from your Stellar wallet. The DormMatch smart contract records your booking the moment the payment confirms.</p>{% endif %}
 </div>
 
-{% if can_book %}
+{% if escrow_enabled %}
+{% include "partials/escrow_pay.html" %}
+{% elif can_book %}
 {% include "partials/stellar_pay.html" %}
 {% else %}
 {% include "partials/booking_blocked.html" %}

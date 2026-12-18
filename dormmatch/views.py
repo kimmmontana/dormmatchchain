@@ -9,7 +9,8 @@ from django.shortcuts import get_object_or_404
 from django.views.decorators.http import require_POST
 from django.db import transaction
 from accounts.models import profile_of
-from . import ledger, stellar
+from django.utils.timezone import now
+from . import escrow, ledger, settlement, stellar
 import json
 import logging
 
@@ -46,7 +47,28 @@ class DormDetailMixin:
         context['gender_ok'] = dorm.allows_gender(_gender(self.request.user))
         # Booking is Stellar-only: same checks as the prepare endpoint.
         context['can_book'] = _booking_block_reason(dorm, self.request.user) is None
+        if escrow.is_enabled():
+            context.update(_escrow_context(dorm, self.request.user))
         return context
+
+
+def _escrow_context(dorm, user):
+    """The room's current DormEscrow pod, its live seats and this student's seat."""
+    pod = settlement.current_pod(dorm)
+    if pod is None:
+        return {'pod': None}
+    my_booking = (
+        pod.bookings.filter(user_id=user, book_status__in=('Paid', 'Refunded', 'ForPayment'))
+        .order_by('-pk').first()
+    )
+    if my_booking and my_booking.book_status == 'ForPayment' and my_booking.quote_expires_at <= now():
+        my_booking = None
+    return {
+        'pod': pod,
+        'pod_seats': settlement.pod_snapshot(pod),
+        'pod_seats_open': settlement.seats_left(pod),
+        'my_pod_booking': my_booking,
+    }
 
 
 class WaitlistPageView(DormListMixin, ListView):
@@ -79,8 +101,12 @@ class BookingStatusListView(LoginRequiredMixin, ListView):
     context_object_name = 'booking_status'
 
     def get_queryset(self):
-        # Filter bookings by the logged-in user
-        return BookingStatus.objects.filter(user_id=self.request.user)
+        # The logged-in user's bookings, newest first.
+        return (
+            BookingStatus.objects.filter(user_id=self.request.user)
+            .select_related('dorm_id', 'pod')
+            .order_by('-pk')
+        )
 
 
 

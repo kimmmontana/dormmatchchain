@@ -1,6 +1,6 @@
 from django.urls import path
 from .views import stellar_prepare_booking, stellar_submit_booking, HomePageView, WaitlistPageView, SolodormPageView, AboutusPageView, SoloDormDetailView, SuccessPageView, BookingStatusListView, WaitlistDormDetailView
- # Correct import statement
+from . import escrow_views
 
 urlpatterns = [
     path("", HomePageView.as_view(), name="home"),
@@ -13,5 +13,13 @@ urlpatterns = [
     path('booking-status/', BookingStatusListView.as_view(), name='booking-status'),
     path('stellar/book/<int:pk>/prepare/', stellar_prepare_booking, name='stellar_prepare_booking'),
     path('stellar/book/<int:pk>/submit/', stellar_submit_booking, name='stellar_submit_booking'),
+    # DormEscrow (phase 5): the browser submits; these verify the tx hash on Stellar.
+    path('escrow/pods/<int:pk>/hold/', escrow_views.hold_seat, name='escrow_hold_seat'),
+    path('escrow/bookings/<int:pk>/deposit/', escrow_views.confirm_deposit, name='escrow_confirm_deposit'),
+    path('escrow/bookings/<int:pk>/refund/', escrow_views.confirm_refund, name='escrow_confirm_refund'),
+    path('escrow/rooms/<int:pk>/open-pod/', escrow_views.confirm_open_pod, name='escrow_open_pod'),
+    path('escrow/pods/<int:pk>/release/', escrow_views.confirm_release, name='escrow_release'),
+    path('escrow/pods/<int:pk>/cancel/', escrow_views.confirm_cancel, name='escrow_cancel'),
+    path('operator/pods/', escrow_views.operator_pods, name='operator_pods'),
 ]
 

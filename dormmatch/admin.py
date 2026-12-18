@@ -2,7 +2,7 @@ from django.contrib import admin, messages
 from django.utils import timezone
 from django.utils.html import format_html
 
-from .models import BookingStatus, DormAccommodation, DormitoryImage, LandOwner, StellarTransaction
+from .models import BookingStatus, DormAccommodation, DormitoryImage, LandOwner, Pod, StellarTransaction
 from . import ledger, stellar
 
 '''
@@ -76,7 +76,8 @@ class StellarTransactionInline(admin.TabularInline):
 class BookingStatusAdmin(admin.ModelAdmin):
     list_display = ('book_id','booking_date', 'booking_time', 'user_id', 'dorm_id', 'amount', 'book_status', 'chain_booking_id', 'tx_link')
     list_filter = ('book_status',)
-    readonly_fields = ('chain_booking_id', 'wallet_address', 'tx_hash', 'tx_link', 'quote_expires_at')
+    readonly_fields = ('chain_booking_id', 'wallet_address', 'tx_hash', 'tx_link', 'quote_expires_at',
+                       'pod', 'amount_xlm', 'submitted_tx_hash', 'deposit_tx_hash', 'refund_tx_hash', 'verified_at')
     inlines = [StellarTransactionInline]
     # Approving and waitlisting happen automatically in the contract when a
     # student books. Declining a Waitlisted booking is kept for moderation.
@@ -113,6 +114,35 @@ class BookingStatusAdmin(admin.ModelAdmin):
         for booking in skipped:
             self.message_user(request, f"{booking} is {booking.book_status}; only Waitlisted bookings can be declined.", messages.WARNING)
         self._run_on_chain(request, queryset.filter(book_status='Waitlisted'), stellar.decline, 'Declined')
+
+
+class PodAdmin(admin.ModelAdmin):
+    """Read-only: pods are created and updated only from verified transactions."""
+    list_display = ('chain_pod_id', 'dorm', 'capacity', 'deposit_xlm', 'deadline', 'pod_status', 'seats_paid', 'open_link')
+    list_filter = ('status',)
+    list_select_related = ('dorm',)
+    inlines = [StellarTransactionInline]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    @admin.display(description="Status")
+    def pod_status(self, pod):
+        return pod.display_status
+
+    @admin.display(description="Seats paid")
+    def seats_paid(self, pod):
+        return f"{pod.bookings.filter(book_status='Paid').count()} of {pod.capacity}"
+
+    @admin.display(description="Opened in")
+    def open_link(self, pod):
+        return explorer_link(pod.open_tx_hash)
 
 
 class LandOwnerAdmin(admin.ModelAdmin):
@@ -158,5 +188,6 @@ class StellarTransactionAdmin(admin.ModelAdmin):
 admin.site.register(DormAccommodation, DormAccommodationAdmin)
 #admin.site.register(UserProfile, UserProfileAdmin)
 admin.site.register(BookingStatus, BookingStatusAdmin)
+admin.site.register(Pod, PodAdmin)
 admin.site.register(LandOwner, LandOwnerAdmin)
 admin.site.register(StellarTransaction, StellarTransactionAdmin)

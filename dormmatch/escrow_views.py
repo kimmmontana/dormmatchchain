@@ -1,0 +1,231 @@
+"""JSON endpoints for DormEscrow (phase 5).
+
+The browser builds, simulates, signs and submits every transaction, then
+posts its hash here. Each confirm endpoint verifies the hash on Stellar
+(settlement -> escrow) before changing anything. Responses:
+
+* 200 {"status": "ok", ...}       verified and recorded (or already was)
+* 202 {"status": "pending", ...}  not final yet; post the same hash again
+* 400 {"error": "..."}            rejected; nothing changed
+"""
+import logging
+
+from django.conf import settings
+
+from django.contrib.auth.decorators import login_required
+from django.core.exceptions import PermissionDenied
+from django.http import JsonResponse
+from django.shortcuts import get_object_or_404, render
+from django.urls import reverse
+from django.views.decorators.http import require_POST
+
+from . import escrow, settlement
+from .models import BookingStatus, DormAccommodation, Pod
+from .views import _bound_wallet, _gender, _read_json
+
+logger = logging.getLogger(__name__)
+
+
+def _error(message, status=400):
+    return JsonResponse({'error': message}, status=status)
+
+
+def _tx_hash(request):
+    tx_hash = _read_json(request).get('tx_hash', '')
+    return tx_hash.lower() if isinstance(tx_hash, str) else ''
+
+
+def _settle(apply, describe):
+    """Run a settlement step and map its outcome to a response."""
+    try:
+        result = apply()
+    except escrow.VerificationPending as exc:
+        return JsonResponse({'status': 'pending', 'message': str(exc)}, status=202)
+    except (escrow.VerificationFailed, settlement.SettlementError) as exc:
+        return _error(str(exc))
+    except escrow.EscrowError as exc:
+        logger.warning("Escrow settlement failed: %s", exc)
+        return _error(str(exc))
+    return JsonResponse({'status': 'ok', **describe(result)})
+
+
+def _receipt(tx_hash):
+    return {"tx_hash": tx_hash, "explorer_url": f"{settings.STELLAR_EXPLORER_URL}/tx/{tx_hash}"}
+
+
+def escrow_required(view):
+    def wrapped(request, *args, **kwargs):
+        if not escrow.is_enabled():
+            return _error('Escrow payments are not enabled.')
+        return view(request, *args, **kwargs)
+    wrapped.__name__ = view.__name__
+    wrapped.__doc__ = view.__doc__
+    return wrapped
+
+
+def _staff_wallet(request):
+    """The operator's bound wallet. Only staff may run pods."""
+    if not request.user.is_staff:
+        raise PermissionDenied
+    return _bound_wallet(request.user)
+
+
+# ----------------------------------------------------------------------
+# Student
+# ----------------------------------------------------------------------
+
+
+@login_required
+@require_POST
+@escrow_required
+def hold_seat(request, pk):
+    """Reserve a seat for 10 minutes and return what the browser needs to pay."""
+    pod = get_object_or_404(Pod.objects.select_related('dorm'), pk=pk)
+    dorm = pod.dorm
+    wallet = _bound_wallet(request.user)
+    if not wallet:
+        return _error('Link your Stellar wallet before booking.')
+    if not dorm.is_active:
+        return _error('This room is not available.')
+    if not dorm.allows_gender(_gender(request.user)):
+        return _error(f'This dorm is {dorm.get_gender_policy_display().lower()}.')
+    try:
+        booking = settlement.create_hold(pod=pod, user=request.user, wallet=wallet)
+    except settlement.SettlementError as exc:
+        return _error(str(exc))
+    return JsonResponse({
+        'status': 'ok',
+        'booking_id': booking.pk,
+        'call': {
+            'function': 'deposit',
+            'student': booking.wallet_address,
+            'pod_id': pod.chain_pod_id,
+            'amount_stroops': escrow.to_stroops(booking.amount_xlm),
+        },
+        'amount_xlm': str(booking.amount_xlm),
+        'hold_expires_at': booking.quote_expires_at.isoformat(),
+        'confirm_url': reverse('escrow_confirm_deposit', args=[booking.pk]),
+        **settlement.browser_config(),
+    })
+
+
+def _own_booking(request, pk):
+    return get_object_or_404(BookingStatus.objects.select_related('pod', 'dorm_id'), pk=pk, user_id=request.user)
+
+
+@login_required
+@require_POST
+@escrow_required
+def confirm_deposit(request, pk):
+    booking = _own_booking(request, pk)
+    tx_hash = _tx_hash(request)
+    return _settle(
+        lambda: settlement.confirm_deposit(booking, tx_hash),
+        lambda b: {'booking_status': b.book_status, 'pod_status': b.pod.display_status,
+                   'redirect': reverse('booking-status'), **_receipt(b.deposit_tx_hash)},
+    )
+
+
+@login_required
+@require_POST
+@escrow_required
+def confirm_refund(request, pk):
+    booking = _own_booking(request, pk)
+    tx_hash = _tx_hash(request)
+    return _settle(
+        lambda: settlement.confirm_refund(booking, tx_hash),
+        lambda b: {'booking_status': b.book_status, **_receipt(b.refund_tx_hash)},
+    )
+
+
+# ----------------------------------------------------------------------
+# Operator (staff)
+# ----------------------------------------------------------------------
+
+
+@login_required
+@require_POST
+@escrow_required
+def confirm_open_pod(request, pk):
+    operator = _staff_wallet(request)
+    if not operator:
+        return _error('Link the operator wallet to your account first.')
+    dorm = get_object_or_404(DormAccommodation, pk=pk)
+    tx_hash = _tx_hash(request)
+    return _settle(
+        lambda: settlement.record_pod_opened(dorm=dorm, user=request.user, operator=operator, tx_hash=tx_hash),
+        lambda pod: {'pod_id': pod.pk, 'chain_pod_id': pod.chain_pod_id, **_receipt(pod.open_tx_hash)},
+    )
+
+
+def _operator_pod(request, pk):
+    operator = _staff_wallet(request)
+    pod = get_object_or_404(Pod.objects.select_related('dorm'), pk=pk)
+    if pod.operator_address != operator:
+        raise PermissionDenied
+    return pod
+
+
+@login_required
+@require_POST
+@escrow_required
+def confirm_release(request, pk):
+    pod = _operator_pod(request, pk)
+    tx_hash = _tx_hash(request)
+    return _settle(
+        lambda: settlement.confirm_release(pod, user=request.user, tx_hash=tx_hash),
+        lambda p: {'pod_status': p.display_status, **_receipt(p.release_tx_hash)},
+    )
+
+
+@login_required
+@require_POST
+@escrow_required
+def confirm_cancel(request, pk):
+    pod = _operator_pod(request, pk)
+    tx_hash = _tx_hash(request)
+    return _settle(
+        lambda: settlement.confirm_cancel(pod, user=request.user, tx_hash=tx_hash),
+        lambda p: {'pod_status': p.display_status, **_receipt(p.cancel_tx_hash)},
+    )
+
+
+# ----------------------------------------------------------------------
+# Operator page
+# ----------------------------------------------------------------------
+
+# Deadline choices for a new pod, in seconds. The short ones are for refund tests.
+POD_DEADLINES = [
+    (7 * 86400, '7 days (default)'),
+    (3 * 86400, '3 days'),
+    (86400, '1 day'),
+    (3600, '1 hour (test)'),
+    (600, '10 minutes (test)'),
+    (120, '2 minutes (test)'),
+]
+
+
+@login_required
+def operator_pods(request):
+    """Staff page: open a pod per room, release full pods, cancel pods."""
+    if not request.user.is_staff:
+        raise PermissionDenied
+    wallet = _bound_wallet(request.user)
+    rooms = []
+    for dorm in DormAccommodation.objects.filter(is_active=True).order_by('dorm_id'):
+        pod = settlement.current_pod(dorm)
+        rooms.append({
+            'dorm': dorm,
+            'pod': pod,
+            'paid': pod.bookings.filter(book_status='Paid').count() if pod else 0,
+            'can_open': settlement.room_can_open_pod(dorm) and dorm.price_xlm and 1 <= dorm.resident_capacity <= 4,
+            'deposit_stroops': escrow.to_stroops(dorm.price_xlm) if dorm.price_xlm else None,
+            'is_mine': bool(pod and wallet and pod.operator_address == wallet),
+        })
+    history = Pod.objects.exclude(status__in=('Open', 'Full')).select_related('dorm')[:20]
+    return render(request, 'operator_pods.html', {
+        'rooms': rooms,
+        'history': history,
+        'operator_wallet': wallet,
+        'deadlines': POD_DEADLINES,
+    })
