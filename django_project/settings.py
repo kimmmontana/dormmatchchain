@@ -208,11 +208,15 @@ if not DEBUG:
     CSRF_COOKIE_SECURE = True
 
 
-# Stellar / Soroban booking escrow (see blockchain/ and dormmatch/stellar.py).
-# Leave STELLAR_CONTRACT_ID empty to disable wallet payments.
-STELLAR_CONTRACT_ID = os.environ.get("STELLAR_CONTRACT_ID", "")
+# Stellar / Soroban (see blockchain/ and dormmatch/escrow.py).
 STELLAR_RPC_URL = os.environ.get("STELLAR_RPC_URL", "https://soroban-testnet.stellar.org")
 STELLAR_NETWORK_PASSPHRASE = os.environ.get("STELLAR_NETWORK_PASSPHRASE", "Test SDF Network ; September 2015")
 STELLAR_EXPLORER_URL = os.environ.get("STELLAR_EXPLORER_URL", "https://stellar.expert/explorer/testnet")
-# Secret key of the contract admin; only needed for the Django admin actions.
-STELLAR_ADMIN_SECRET = os.environ.get("STELLAR_ADMIN_SECRET", "")
+# DormEscrow contract. Leave empty to turn wallet payments off. The server
+# holds no Stellar secret key: every transaction is signed in a wallet. Horizon is the fallback for transactions older than Soroban RPC's
+# ~7-day history; the token is the native XLM Stellar Asset Contract.
+STELLAR_ESCROW_CONTRACT_ID = os.environ.get("STELLAR_ESCROW_CONTRACT_ID", "")
+STELLAR_XLM_TOKEN_ID = os.environ.get(
+    "STELLAR_XLM_TOKEN_ID", "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC"
+)
+STELLAR_HORIZON_URL = os.environ.get("STELLAR_HORIZON_URL", "https://horizon-testnet.stellar.org")

@@ -350,7 +350,7 @@ class WalletBindingTests(TestCase):
         self.assertEqual(self.challenge().status_code, 403)
 
     def test_booking_status_page_shows_connect_card(self):
-        with self.settings(STELLAR_CONTRACT_ID="C" * 56):
+        with self.settings(STELLAR_ESCROW_CONTRACT_ID="C" * 56):
             response = self.client.get(reverse("booking-status"))
         self.assertContains(response, 'id="wallet-connect"')
         self.assertContains(response, "Connect wallet")

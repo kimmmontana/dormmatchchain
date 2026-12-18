@@ -1,0 +1,55 @@
+{# One DormEscrow booking on "My Booking Status": status, receipts and the Refund button. Expects `booking` (with .pod). #}
+{% with pod=booking.pod %}
+<div class="card shadow-sm mb-4 border-0" data-escrow-panel>
+  <div class="card-body">
+    <div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
+      <h5 class="card-title text-primary mb-1">{{ booking.dorm_id.dorm_name }} · seat in pod #{{ pod.chain_pod_id }}</h5>
+      <span class="badge {% if booking.book_status == 'Paid' %}bg-success{% elif booking.book_status == 'Refunded' %}bg-info text-dark{% elif booking.book_status == 'ForPayment' and not booking.hold_lapsed %}bg-warning text-dark{% else %}bg-secondary{% endif %}">{{ booking.status_label }}</span>
+    </div>
+    <p class="text-muted small mb-3">Booking #{{ booking.book_id }} · {{ booking.dorm_id.room_type }} room · booked {{ booking.booking_date|date:"M j, Y" }}</p>
+
+    <dl class="row mb-0">
+      <dt class="col-sm-4">Deposit</dt><dd class="col-sm-8">{{ booking.amount_xlm_display }} XLM</dd>
+      <dt class="col-sm-4">Held by</dt><dd class="col-sm-8 small">DormEscrow contract {% include "partials/escrow_contract_link.html" %}</dd>
+      <dt class="col-sm-4">Pod status</dt>
+      <dd class="col-sm-8">
+        {{ pod.display_status }}
+        {% if pod.display_status == 'Open' %}· deposits close {{ pod.deadline|date:"M j, g:i A" }}
+        {% elif pod.display_status == 'Full' %}· every seat is paid; waiting for the operator to release
+        {% elif pod.display_status == 'Released' %}· paid out to the operator; your booking is confirmed
+        {% elif pod.display_status == 'Expired' %}· the room didn't fill before the deadline
+        {% elif pod.display_status == 'Cancelled' %}· the operator cancelled this round{% endif %}
+      </dd>
+    </dl>
+
+    {% if booking.deposit_tx_hash or booking.refund_tx_hash %}
+    <dl class="escrow-receipt row small mb-0">
+      {% if booking.deposit_tx_hash %}
+      <dt class="col-sm-4">Deposit transaction</dt>
+      <dd class="col-sm-8"><a href="{{ stellar_explorer_url }}/tx/{{ booking.deposit_tx_hash }}" target="_blank" rel="noopener"><code>{{ booking.deposit_tx_hash }}</code></a><br><span class="text-muted">Verified on the ledger {{ booking.verified_at|date:"M j, g:i A" }} · View on StellarExpert</span></dd>
+      {% endif %}
+      {% if booking.refund_tx_hash %}
+      <dt class="col-sm-4">Refund transaction</dt>
+      <dd class="col-sm-8"><a href="{{ stellar_explorer_url }}/tx/{{ booking.refund_tx_hash }}" target="_blank" rel="noopener"><code>{{ booking.refund_tx_hash }}</code></a><br><span class="text-muted">{{ booking.amount_xlm_display }} XLM back to your wallet · View on StellarExpert</span></dd>
+      {% endif %}
+    </dl>
+    {% endif %}
+
+    {% if booking.book_status == 'Paid' and pod.allows_refunds %}
+    <div class="mt-3">
+      <p class="small mb-2">This pod is {{ pod.display_status|lower }}, so you can take your deposit back. Only your linked wallet can claim it.</p>
+      <button type="button" class="btn btn-outline-primary" data-escrow-action="refund"
+              data-pod-id="{{ pod.chain_pod_id }}" data-confirm-url="{% url 'escrow_confirm_refund' booking.pk %}">
+        Refund {{ booking.amount_xlm_display }} XLM to my wallet
+      </button>
+    </div>
+    {% elif booking.book_status == 'ForPayment' and not booking.hold_lapsed %}
+    <p class="small mt-3 mb-0">
+      {% if booking.submitted_tx_hash %}We're verifying your payment on the ledger. This page will show it once it's confirmed.
+      {% else %}Your seat is held until {{ booking.quote_expires_at|date:"g:i A" }}. <a href="{% if booking.dorm_id.room_type == 'Solo' %}{% url 'solo_detail' booking.dorm_id.pk %}{% else %}{% url 'waitlist_detail' booking.dorm_id.pk %}{% endif %}">Finish paying</a>{% endif %}
+    </p>
+    {% endif %}
+    <p data-escrow-status class="small mt-2 mb-0" role="status" aria-live="polite"></p>
+  </div>
+</div>
+{% endwith %}

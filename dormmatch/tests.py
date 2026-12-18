@@ -1,22 +1,18 @@
-import json
+from datetime import timedelta
 from decimal import Decimal
-from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
-from datetime import timedelta
-
-from django.db import connection
+from django.db import IntegrityError, connection
 from django.test import TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
-from stellar_sdk import Keypair, scval
+from stellar_sdk import Keypair
 
 from accounts.models import CustomerProfile
 
-from . import stellar
-from .models import BookingStatus, DormAccommodation, LandOwner, StellarTransaction
+from .models import BookingStatus, DormAccommodation, LandOwner, Pod, StellarTransaction
 
 
 def make_dorm(room_type="Shared", capacity=2, **kwargs):
@@ -248,11 +244,12 @@ class BookingViewTests(TestCase):
                 self.assertEqual(response.status_code, 405)
         self.assertFalse(BookingStatus.objects.exists())
 
-    def test_dorm_not_on_stellar_cannot_be_booked(self):
+    @override_settings(STELLAR_ESCROW_CONTRACT_ID="")
+    def test_rooms_cannot_be_booked_while_escrow_is_off(self):
         self.client.force_login(self.user)
         response = self.client.get(reverse("solo_detail", args=[self.dorm.pk]))
         self.assertContains(response, "Not open for booking yet")
-        self.assertNotContains(response, 'id="stellar-pay"')
+        self.assertNotContains(response, "data-escrow-action")
 
     def test_booking_status_lists_only_own_bookings(self):
         mine = make_booking(self.user, self.dorm)
@@ -261,136 +258,6 @@ class BookingViewTests(TestCase):
         self.client.force_login(self.user)
         response = self.client.get(reverse("booking-status"))
         self.assertEqual(list(response.context["booking_status"]), [mine])
-
-
-CONTRACT_ID = "CB3PBY7GGWEZFD35YSKUT65NSDYE3AVM7C5OCFXELOY6NJKHDUGMR2FQ"
-
-
-@override_settings(STELLAR_CONTRACT_ID=CONTRACT_ID)
-class StellarEnvelopeCheckTests(TestCase):
-    """The server must only submit the exact `book` call it prepared."""
-
-    def setUp(self):
-        self.student = Keypair.random().public_key
-
-    def build(self, source=None, contract=CONTRACT_ID, function="book", dorm_id=2, student=None):
-        from stellar_sdk import Account, Network, TransactionBuilder
-
-        tx = (
-            TransactionBuilder(Account(source or self.student, 1), Network.TESTNET_NETWORK_PASSPHRASE, base_fee=100)
-            .append_invoke_contract_function_op(
-                contract, function, [scval.to_address(student or self.student), scval.to_uint32(dorm_id)]
-            )
-            .set_timeout(30)
-            .build()
-        )
-        return tx
-
-    def test_accepts_matching_transaction(self):
-        stellar._check_booking_envelope(self.build(), self.student, 2)
-
-    def test_rejects_tampered_transactions(self):
-        other = Keypair.random().public_key
-        cases = {
-            "different dorm": self.build(dorm_id=1),
-            "different function": self.build(function="cancel"),
-            "different contract": self.build(contract="CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC"),
-            "different student": self.build(student=other),
-            "different source": self.build(source=other),
-        }
-        for name, envelope in cases.items():
-            with self.subTest(name), self.assertRaises(stellar.StellarError):
-                stellar._check_booking_envelope(envelope, self.student, 2)
-
-
-@override_settings(STELLAR_CONTRACT_ID=CONTRACT_ID)
-class StellarBookingViewTests(TestCase):
-    def setUp(self):
-        self.dorm = make_dorm("Shared", 2, chain_dorm_id=2, price_xlm=Decimal("0.5"))
-        self.address = Keypair.random().public_key
-        self.user = make_user("alice", wallet=self.address)
-        self.client.force_login(self.user)
-
-    def post(self, name, body):
-        return self.client.post(reverse(name, args=[self.dorm.pk]), json.dumps(body), content_type="application/json")
-
-    def test_detail_page_shows_wallet_payment(self):
-        response = self.client.get(reverse("waitlist_detail", args=[self.dorm.pk]))
-        self.assertContains(response, 'id="stellar-pay"')
-
-    @override_settings(STELLAR_CONTRACT_ID="")
-    def test_wallet_payment_hidden_when_disabled(self):
-        response = self.client.get(reverse("waitlist_detail", args=[self.dorm.pk]))
-        self.assertNotContains(response, 'id="stellar-pay"')
-
-    @patch("dormmatch.stellar.build_booking_transaction", return_value="UNSIGNED_XDR")
-    def test_prepare_returns_unsigned_transaction(self, build):
-        response = self.post("stellar_prepare_booking", {"address": self.address})
-        self.assertEqual(response.json(), {"xdr": "UNSIGNED_XDR"})
-        build.assert_called_once_with(self.address, 2)
-
-    def test_prepare_rejects_invalid_address(self):
-        response = self.post("stellar_prepare_booking", {"address": "not-an-address"})
-        self.assertEqual(response.status_code, 400)
-
-    def test_prepare_rejects_dorm_not_on_chain(self):
-        self.dorm.chain_dorm_id = None
-        self.dorm.save()
-        response = self.post("stellar_prepare_booking", {"address": self.address})
-        self.assertEqual(response.status_code, 400)
-
-    @patch("dormmatch.stellar.submit_booking_transaction", return_value=(7, "ab" * 32, "Waitlisted"))
-    def test_submit_records_booking(self, submit):
-        response = self.post("stellar_submit_booking", {"address": self.address, "signed_xdr": "SIGNED"})
-        self.assertEqual(response.json()["redirect"], reverse("success"))
-        submit.assert_called_once_with("SIGNED", self.address, 2)
-
-        booking = BookingStatus.objects.get()
-        self.assertEqual(booking.chain_booking_id, 7)
-        self.assertEqual(booking.user_id, self.user)
-        self.assertEqual(booking.amount, self.dorm.price)
-        self.assertEqual(booking.wallet_address, self.address)
-        self.assertEqual(booking.reference_payment, "ABABAB")
-        self.assertEqual(booking.book_status, "Waitlisted")
-        self.dorm.refresh_from_db()
-        self.assertEqual(self.dorm.occupied_status, "Waiting")
-
-    def test_submit_that_fills_shared_room_approves_everyone(self):
-        # Bob is already waitlisted; Alice's booking fills the 2-bed room.
-        bob_booking = make_booking(make_user("bob"), self.dorm, status="Waitlisted")
-        with patch("dormmatch.stellar.submit_booking_transaction", return_value=(8, "cd" * 32, "Approved")):
-            self.post("stellar_submit_booking", {"address": self.address, "signed_xdr": "SIGNED"})
-
-        alice_booking = BookingStatus.objects.get(chain_booking_id=8)
-        bob_booking.refresh_from_db()
-        self.assertEqual(alice_booking.book_status, "Approved")
-        self.assertEqual(bob_booking.book_status, "Approved")
-        self.dorm.refresh_from_db()
-        self.assertEqual(self.dorm.occupied_status, "Yes")
-
-    def test_submit_for_solo_room_is_approved_immediately(self):
-        solo = make_dorm("Solo", 1, chain_dorm_id=1, price_xlm=Decimal("0.5"))
-        with patch("dormmatch.stellar.submit_booking_transaction", return_value=(9, "ef" * 32, "Approved")):
-            self.client.post(
-                reverse("stellar_submit_booking", args=[solo.pk]),
-                json.dumps({"address": self.address, "signed_xdr": "SIGNED"}),
-                content_type="application/json",
-            )
-
-        self.assertEqual(BookingStatus.objects.get(chain_booking_id=9).book_status, "Approved")
-        solo.refresh_from_db()
-        self.assertEqual(solo.occupied_status, "Yes")
-
-    @patch("dormmatch.stellar.submit_booking_transaction", side_effect=stellar.StellarError("failed on-chain"))
-    def test_submit_reports_failure(self, submit):
-        response = self.post("stellar_submit_booking", {"address": self.address, "signed_xdr": "SIGNED"})
-        self.assertEqual(response.status_code, 400)
-        self.assertFalse(BookingStatus.objects.exists())
-
-    def test_endpoints_require_login(self):
-        self.client.logout()
-        response = self.post("stellar_prepare_booking", {"address": self.address})
-        self.assertEqual(response.status_code, 302)
 
 
 class BedsLeftTests(TestCase):
@@ -477,160 +344,6 @@ class LandOwnerTests(TestCase):
         self.assertContains(response, "Verified owner")
 
 
-@override_settings(STELLAR_CONTRACT_ID=CONTRACT_ID)
-class BookingChecksTests(TestCase):
-    def setUp(self):
-        self.dorm = make_dorm("Shared", 2, chain_dorm_id=2, price_xlm=Decimal("0.5"))
-        self.address = Keypair.random().public_key
-
-    def login(self, gender="Cisgender Female"):
-        self.address = Keypair.random().public_key
-        user = make_user(f"student{get_user_model().objects.count()}", gender=gender, wallet=self.address)
-        self.client.force_login(user)
-        return user
-
-    def prepare(self):
-        return self.client.post(reverse("stellar_prepare_booking", args=[self.dorm.pk]),
-                                json.dumps({"address": self.address}), content_type="application/json")
-
-    def fill(self):
-        for i in range(2):
-            make_booking(make_user(f"full{i}"), self.dorm, status="Waitlisted")
-
-    def test_full_room_hides_booking_options(self):
-        self.fill()
-        self.login()
-        response = self.client.get(reverse("waitlist_detail", args=[self.dorm.pk]))
-        self.assertContains(response, "This room is fully booked")
-        self.assertNotContains(response, 'id="stellar-pay"')
-        self.assertNotContains(response, "Submit Booking")
-
-    @patch("dormmatch.stellar.build_booking_transaction")
-    def test_prepare_refuses_full_room(self, build):
-        self.fill()
-        self.login()
-        response = self.prepare()
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(response.json()["error"], "This dorm is fully booked.")
-        build.assert_not_called()
-
-    @patch("dormmatch.stellar.build_booking_transaction")
-    def test_prepare_refuses_wrong_gender(self, build):
-        self.dorm.gender_policy = "Women"
-        self.dorm.save()
-        self.login(gender="Cisgender Male")
-        response = self.prepare()
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(response.json()["error"], "This dorm is women only.")
-        build.assert_not_called()
-        page = self.client.get(reverse("waitlist_detail", args=[self.dorm.pk]))
-        self.assertContains(page, "This dorm is women only")
-
-    @patch("dormmatch.stellar.build_booking_transaction", return_value="XDR")
-    def test_prepare_allows_matching_gender(self, build):
-        self.dorm.gender_policy = "Women"
-        self.dorm.save()
-        self.login(gender="Transgender Female")
-        self.assertEqual(self.prepare().status_code, 200)
-
-    def test_inactive_dorm_is_not_found(self):
-        self.dorm.is_active = False
-        self.dorm.save()
-        self.login()
-        self.assertEqual(self.client.get(reverse("waitlist_detail", args=[self.dorm.pk])).status_code, 404)
-
-    def test_submit_still_records_a_payment_made_while_room_looked_full(self):
-        # A hold made the room look full in Django, but the contract accepted
-        # the payment: the on-chain result must always be recorded.
-        self.login()
-        BookingStatus.objects.create(user_id=make_user("holder"), dorm_id=self.dorm, amount=1,
-                                     book_status="ForPayment", reference_payment="X",
-                                     quote_expires_at=timezone.now() + timedelta(minutes=5))
-        make_booking(make_user("other"), self.dorm, status="Waitlisted")
-        with patch("dormmatch.stellar.submit_booking_transaction", return_value=(5, "aa" * 32, "Waitlisted")):
-            response = self.client.post(reverse("stellar_submit_booking", args=[self.dorm.pk]),
-                                        json.dumps({"address": self.address, "signed_xdr": "S"}),
-                                        content_type="application/json")
-        self.assertEqual(response.status_code, 200)
-        self.assertTrue(BookingStatus.objects.filter(chain_booking_id=5).exists())
-
-
-@override_settings(STELLAR_CONTRACT_ID=CONTRACT_ID)
-class LedgerTests(TestCase):
-    def setUp(self):
-        self.shared = make_dorm("Shared", 2, chain_dorm_id=2, price_xlm=Decimal("0.5"))
-        self.solo = make_dorm("Solo", 1, chain_dorm_id=1, price_xlm=Decimal("0.75"), dorm_name="Solo")
-        self.address = Keypair.random().public_key
-
-    def submit(self, dorm, user, chain_id, tx_hash, status):
-        profile = user.customer_profile
-        if not profile.stellar_address:
-            profile.stellar_address, profile.wallet_verified_at = Keypair.random().public_key, timezone.now()
-            profile.save()
-        self.client.force_login(user)
-        with patch("dormmatch.stellar.submit_booking_transaction", return_value=(chain_id, tx_hash, status)):
-            return self.client.post(reverse("stellar_submit_booking", args=[dorm.pk]),
-                                    json.dumps({"address": profile.stellar_address, "signed_xdr": "S"}),
-                                    content_type="application/json")
-
-    def rows(self):
-        return list(StellarTransaction.objects.values_list("transfer", "amount_xlm", "booking__chain_booking_id",
-                                                           "user__username", "tx_hash"))
-
-    def test_waitlisted_booking_writes_one_escrow_row(self):
-        alice = make_user("alice")
-        self.submit(self.shared, alice, 1, "aa" * 32, "Waitlisted")
-        self.assertEqual(self.rows(), [("escrow", Decimal("0.5"), 1, "alice", "aa" * 32)])
-
-    def test_filling_shared_room_writes_escrow_and_a_release_per_resident(self):
-        alice, bob = make_user("alice"), make_user("bob")
-        self.submit(self.shared, alice, 1, "aa" * 32, "Waitlisted")
-        self.submit(self.shared, bob, 2, "bb" * 32, "Approved")
-        self.assertEqual(self.rows(), [
-            ("escrow", Decimal("0.5"), 1, "alice", "aa" * 32),
-            ("escrow", Decimal("0.5"), 2, "bob", "bb" * 32),
-            ("release", Decimal("0.5"), 1, "bob", "bb" * 32),  # signed by Bob, releases Alice's escrow
-            ("release", Decimal("0.5"), 2, "bob", "bb" * 32),
-        ])
-
-    def test_solo_booking_writes_escrow_and_release_in_one_tx(self):
-        self.submit(self.solo, make_user("alice"), 3, "cc" * 32, "Approved")
-        self.assertEqual(self.rows(), [
-            ("escrow", Decimal("0.75"), 3, "alice", "cc" * 32),
-            ("release", Decimal("0.75"), 3, "alice", "cc" * 32),
-        ])
-
-    def test_resubmitting_same_booking_adds_no_rows(self):
-        alice = make_user("alice")
-        self.submit(self.shared, alice, 1, "aa" * 32, "Waitlisted")
-        self.submit(self.shared, alice, 1, "aa" * 32, "Waitlisted")
-        self.assertEqual(StellarTransaction.objects.count(), 1)
-
-    @patch("dormmatch.stellar.decline")
-    def test_admin_decline_writes_refund_row(self, decline):
-        alice = make_user("alice")
-        self.submit(self.shared, alice, 1, "aa" * 32, "Waitlisted")
-        admin = get_user_model().objects.create_superuser(username="boss", email="b@example.com", password="pw")
-        self.client.force_login(admin)
-        booking = BookingStatus.objects.get(chain_booking_id=1)
-        self.client.post(reverse("admin:dormmatch_bookingstatus_changelist"),
-                         {"action": "decline_on_stellar", "_selected_action": [booking.pk]})
-        decline.assert_called_once_with(1)
-        booking.refresh_from_db()
-        self.assertEqual(booking.book_status, "Declined")
-        refund = StellarTransaction.objects.get(transfer="refund")
-        self.assertEqual((refund.action, refund.amount_xlm, refund.user.username), ("decline", Decimal("0.5"), "boss"))
-
-    def test_ledger_admin_is_read_only_and_links_to_explorer(self):
-        self.submit(self.shared, make_user("alice"), 1, "aa" * 32, "Waitlisted")
-        admin = get_user_model().objects.create_superuser(username="boss", email="b@example.com", password="pw")
-        self.client.force_login(admin)
-        response = self.client.get(reverse("admin:dormmatch_stellartransaction_changelist"))
-        self.assertContains(response, f"/tx/{'aa' * 32}")
-        self.assertNotContains(response, "Add stellar transaction")
-        self.assertEqual(self.client.get(reverse("admin:dormmatch_stellartransaction_add")).status_code, 403)
-
-
 class SeedDemoCommandTests(TestCase):
     def test_seed_demo_is_idempotent(self):
         from io import StringIO
@@ -681,7 +394,7 @@ class ResetListingsCommandTests(TestCase):
         self.assertEqual([d.chain_dorm_id for d in dorms], [1, 2, 3, 4])
         self.assertEqual([d.dorm_name for d in dorms],
                          ["Casa Verde Studio", "Lumina Loft 5F", "Taft Hub Room 304", "Maginhawa Pods A"])
-        self.assertTrue(all(d.is_on_stellar and d.owner and d.image for d in dorms))
+        self.assertTrue(all(d.price_xlm and d.owner and d.image for d in dorms))
         self.assertEqual([d.images.count() for d in dorms], [3, 3, 3, 3])
         self.assertEqual({d.gender_policy for d in dorms}, {"All", "Women", "Men"})
         owners = LandOwner.objects.all()
@@ -706,78 +419,61 @@ class BookingStatusBadgeTests(TestCase):
             self.assertContains(response, f'{css}{" text-dark" if css != "bg-danger" else ""}">{status}</span>')
 
 
-@override_settings(STELLAR_CONTRACT_ID=CONTRACT_ID)
-class BoundWalletBookingTests(TestCase):
-    """Phase 3: only the verified wallet linked to the account can pay."""
+def make_pod(dorm, chain_pod_id=1, deadline_in=timedelta(days=7), **kwargs):
+    return Pod.objects.create(
+        dorm=dorm,
+        chain_pod_id=chain_pod_id,
+        operator_address=Keypair.random().public_key,
+        capacity=kwargs.pop("capacity", dorm.resident_capacity),
+        deposit_xlm=Decimal("0.5"),
+        deadline=timezone.now() + deadline_in,
+        open_tx_hash=kwargs.pop("open_tx_hash", f"{chain_pod_id:064x}"),
+        **kwargs,
+    )
 
+
+class PodModelTests(TestCase):
     def setUp(self):
-        self.dorm = make_dorm("Shared", 2, chain_dorm_id=2, price_xlm=Decimal("0.5"))
-        self.bound = Keypair.random().public_key
+        self.dorm = make_dorm()
 
-    def post(self, name, address):
-        body = {"address": address, "signed_xdr": "S"}
-        return self.client.post(reverse(name, args=[self.dorm.pk]), json.dumps(body), content_type="application/json")
+    def test_open_pod_before_deadline_takes_deposits(self):
+        pod = make_pod(self.dorm)
+        self.assertEqual(pod.display_status, "Open")
+        self.assertTrue(pod.takes_deposits)
+        self.assertFalse(pod.allows_refunds)
 
-    @patch("dormmatch.stellar.build_booking_transaction")
-    def test_prepare_requires_a_linked_wallet(self, build):
-        self.client.force_login(make_user("nowallet"))
-        response = self.post("stellar_prepare_booking", self.bound)
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(response.json()["error"], "Link your Stellar wallet before booking.")
-        build.assert_not_called()
+    def test_open_pod_past_deadline_is_expired_and_refundable(self):
+        pod = make_pod(self.dorm, deadline_in=timedelta(seconds=-1))
+        self.assertEqual(pod.display_status, "Expired")
+        self.assertFalse(pod.takes_deposits)
+        self.assertTrue(pod.allows_refunds)
 
-    @patch("dormmatch.stellar.build_booking_transaction")
-    def test_prepare_rejects_a_different_wallet(self, build):
-        self.client.force_login(make_user("maria", wallet=self.bound))
-        response = self.post("stellar_prepare_booking", Keypair.random().public_key)
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("Switch your wallet", response.json()["error"])
-        build.assert_not_called()
+    def test_cancelled_pod_allows_refunds(self):
+        pod = make_pod(self.dorm, status="Cancelled")
+        self.assertTrue(pod.allows_refunds)
+        self.assertFalse(pod.takes_deposits)
 
-    @patch("dormmatch.stellar.submit_booking_transaction")
-    def test_submit_rejects_a_different_wallet(self, submit):
-        self.client.force_login(make_user("maria", wallet=self.bound))
-        response = self.post("stellar_submit_booking", Keypair.random().public_key)
-        self.assertEqual(response.status_code, 400)
-        submit.assert_not_called()
-        self.assertFalse(BookingStatus.objects.exists())
+    def test_full_and_released_pods_are_never_expired(self):
+        for i, status in enumerate(("Full", "Released"), start=1):
+            pod = make_pod(self.dorm, chain_pod_id=i, status=status, deadline_in=timedelta(seconds=-1))
+            self.assertEqual(pod.display_status, status)
+            self.assertFalse(pod.allows_refunds)
 
-    @patch("dormmatch.stellar.submit_booking_transaction")
-    def test_submit_requires_a_linked_wallet(self, submit):
-        self.client.force_login(make_user("nowallet"))
-        self.assertEqual(self.post("stellar_submit_booking", self.bound).status_code, 400)
-        submit.assert_not_called()
+    def test_deposit_tx_hash_can_be_used_once(self):
+        pod = make_pod(self.dorm)
+        user_a, user_b = make_user("a"), make_user("b")
+        common = dict(dorm_id=self.dorm, pod=pod, amount=1, book_status="Paid", reference_payment="ABCDEF")
+        BookingStatus.objects.create(user_id=user_a, deposit_tx_hash="f" * 64, **common)
+        # save() validates first; the database's unique rule backs it up.
+        with self.assertRaises(ValidationError):
+            BookingStatus.objects.create(user_id=user_b, deposit_tx_hash="f" * 64, **common)
+        other = BookingStatus.objects.create(user_id=user_b, **common)
+        with self.assertRaises(IntegrityError):
+            BookingStatus.objects.filter(pk=other.pk).update(deposit_tx_hash="f" * 64)
 
-    @patch("dormmatch.stellar.build_booking_transaction", return_value="XDR")
-    def test_prepare_accepts_the_linked_wallet(self, build):
-        self.client.force_login(make_user("maria", wallet=self.bound))
-        self.assertEqual(self.post("stellar_prepare_booking", self.bound).status_code, 200)
-        build.assert_called_once_with(self.bound, 2)
-
-    def test_detail_page_asks_to_link_a_wallet(self):
-        self.client.force_login(make_user("nowallet"))
-        response = self.client.get(reverse("waitlist_detail", args=[self.dorm.pk]))
-        self.assertContains(response, "Link your wallet to book")
-        self.assertContains(response, 'id="wallet-connect"')
-        self.assertNotContains(response, 'id="stellar-pay"')
-
-    def test_detail_page_shows_pay_panel_with_linked_wallet(self):
-        self.client.force_login(make_user("maria", wallet=self.bound))
-        response = self.client.get(reverse("waitlist_detail", args=[self.dorm.pk]))
-        self.assertContains(response, 'id="stellar-pay"')
-        self.assertContains(response, f'data-linked-address="{self.bound}"')
-        self.assertNotContains(response, "freighter-api")
-
-    def test_gender_check_reads_the_profile(self):
-        self.dorm.gender_policy = "Men"
-        self.dorm.save()
-        self.client.force_login(make_user("maria", gender="Cisgender Female", wallet=self.bound))
-        self.assertEqual(self.post("stellar_prepare_booking", self.bound).json()["error"], "This dorm is men only.")
-
-    def test_waitlist_shows_resident_profile_details(self):
-        resident = make_user("paolo", gender="Cisgender Male")
-        make_booking(resident, self.dorm, status="Waitlisted")
-        self.client.force_login(make_user("maria", wallet=self.bound))
-        response = self.client.get(reverse("waitlist_detail", args=[self.dorm.pk]))
-        self.assertContains(response, "Cisgender Male")
-        self.assertContains(response, "UST")
+    def test_unverified_bookings_share_an_empty_hash(self):
+        pod = make_pod(self.dorm)
+        for name in ("a", "b"):
+            BookingStatus.objects.create(user_id=make_user(name), dorm_id=self.dorm, pod=pod, amount=1,
+                                         book_status="ForPayment", reference_payment="ABCDEF")
+        self.assertEqual(pod.bookings.filter(deposit_tx_hash__isnull=True).count(), 2)

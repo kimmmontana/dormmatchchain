@@ -1,0 +1,57 @@
+{# DormEscrow booking panel (phase 5). Expects `dorm`, `pod`, `pod_seats`, `pod_seats_open`, `my_pod_booking`, `gender_ok`, `linked_wallet`. #}
+<div class="d-flex justify-content-center">
+  <div class="escrow-panel p-4 rounded-3 text-center" data-escrow-panel>
+    {% if not pod and released_pod %}
+      <h3 class="h4 fw-bold mb-2">Fully booked</h3>
+      <p class="mb-0 escrow-muted">Every seat in pod #{{ released_pod.chain_pod_id }} was paid and released to the operator. <a class="link-light" href="{{ stellar_explorer_url }}/tx/{{ released_pod.release_tx_hash }}" target="_blank" rel="noopener">View the release on StellarExpert</a></p>
+
+    {% elif not pod %}
+      <h3 class="h4 fw-bold mb-2">Not open for deposits yet</h3>
+      <p class="mb-0 escrow-muted">The dorm operator hasn't opened a booking round for this room yet. Check back soon.</p>
+
+    {% else %}
+      <p class="escrow-eyebrow mb-2">Pod #{{ pod.chain_pod_id }} · DormEscrow on Stellar testnet</p>
+      <h3 class="h4 fw-bold mb-3">{{ pod_seats.seats_paid }} of {{ pod_seats.capacity }} seat{{ pod_seats.capacity|pluralize }} paid</h3>
+
+      <div class="escrow-seats mb-3" aria-hidden="true">
+        {% for paid in pod_seats.slots %}<span class="escrow-seat{% if paid %} is-paid{% endif %}"></span>{% endfor %}
+      </div>
+
+      <dl class="escrow-facts mb-3">
+        <div><dt>Deposit per seat</dt><dd>{{ pod.deposit_display }} XLM</dd></div>
+        <div><dt>Status</dt><dd>{{ pod_seats.status }}</dd></div>
+        <div><dt>Deposits close</dt><dd>{{ pod.deadline|date:"M j, g:i A" }}</dd></div>
+      </dl>
+      <p class="small escrow-muted mb-2">Escrow contract: {% include "partials/escrow_contract_link.html" %}</p>
+      <p class="small escrow-muted mb-3">
+        {% if pod_seats.from_contract %}Seat count read live from the contract.{% else %}Seat count from our verified records (the contract couldn't be reached).{% endif %}
+        Your deposit stays in the contract until every seat is paid. If the room doesn't fill by the deadline, or the operator cancels, you take it back yourself.
+      </p>
+
+      {% if my_pod_booking.book_status == 'Paid' %}
+        <div class="alert alert-success mb-0" role="status">You have a paid seat in this pod. <a href="{% url 'booking-status' %}">See your receipt</a></div>
+      {% elif my_pod_booking.book_status == 'Refunded' %}
+        <div class="alert alert-secondary mb-0" role="status">Your deposit for this pod was refunded. <a href="{% url 'booking-status' %}">See your receipt</a></div>
+      {% elif not pod.takes_deposits %}
+        <div class="alert alert-secondary mb-0" role="status">This pod is no longer taking deposits.</div>
+      {% elif not gender_ok %}
+        <div class="alert alert-warning mb-0" role="status">This dorm is {{ dorm.get_gender_policy_display|lower }}, so you can't book it with the gender on your profile.</div>
+      {% elif not linked_wallet %}
+        <div class="bg-light text-dark p-3 rounded-3 text-start">
+          <h4 class="h5 fw-bold mb-2">Link your wallet to book</h4>
+          {% include "partials/wallet_connect.html" %}
+        </div>
+      {% elif not pod_seats_open and not my_pod_booking %}
+        <div class="alert alert-secondary mb-0" role="status">Every seat is paid or being paid for right now. Unfinished payments free up after 10 minutes.</div>
+      {% else %}
+        <p class="small escrow-muted mb-3">Paying from your linked wallet <code>{{ linked_wallet|slice:":6" }}…{{ linked_wallet|slice:"-4:" }}</code>. Your seat is held for 10 minutes while you pay.</p>
+        <button type="button" class="btn btn-light px-4 py-2 fw-semibold" data-escrow-action="pay"
+                data-hold-url="{% url 'escrow_hold_seat' pod.pk %}">
+          {% if my_pod_booking %}Finish paying {% else %}Pay {% endif %}{{ pod.deposit_display }} XLM with your wallet
+        </button>
+      {% endif %}
+      <p data-escrow-status class="small mt-2 mb-0" role="status" aria-live="polite"></p>
+    {% endif %}
+  </div>
+</div>
+{% include "partials/escrow_config.html" %}

@@ -65,13 +65,13 @@ Finding student housing and compatible roommates is often slow and uncertain. **
 ## Features
 
 - **Student accounts.** Custom user model with school, degree program, contact details, and gender identity.
-- **Solo dorms.** Browse available single-occupancy rooms and book them directly.
-- **Shared dorms with waitlisting.** Join a shared room's waitlist. When the waitlist reaches the room's capacity, every waitlisted booking is approved automatically.
-- **Booking status tracking.** Students see each booking's state: *Waitlisted → Approved*, or *Cancelled / Declined* with a refund.
-- **Admin dashboard.** Built on the Django admin, with validation rules that enforce room capacity and room-type constraints.
+- **Solo and shared dorms.** Browse rooms with live prices, seat counts and gender policies.
+- **Booking status tracking.** Each booking shows *Waiting for payment → Paid*, then *Refunded* if the room didn't fill, with a receipt for every transaction.
+- **Admin dashboard.** Built on the Django admin; pods and the transaction ledger are read-only there because they only change from verified transactions.
 - **Verified wallets.** Students link a Stellar wallet once by signing a one-time challenge (SEP-53), so the server knows they really own it. Wallets connect through [StellarWalletsKit](https://github.com/Creit-Tech/Stellar-Wallets-Kit): Freighter (now Varial), xBull, Albedo and others.
-- **Stellar wallet payments.** Students pay in XLM from their linked wallet. A Soroban smart contract approves the booking by itself: solo rooms instantly, shared rooms once they fill. Until then the payment is held in escrow.
-- **On-chain admin actions.** Admins list dorms on-chain and can decline (refund) a waitlisted booking as moderation, right from the Django admin.
+- **Escrowed deposits (DormEscrow).** Students pay a room's deposit in XLM from their linked wallet into the DormEscrow Soroban contract. The operator is paid only when every seat is paid; if the deadline passes or the operator cancels, each student refunds their own deposit.
+- **Independent verification.** The browser builds, simulates, signs and submits each transaction; Django then fetches the finalized transaction from Stellar and checks it (contract, function, wallet, pod, amount, XLM transfer and contract event) before a booking turns Paid. The transaction hash is unique, so a payment can never count twice.
+- **Operator page.** Staff open a pod for a room, release a full pod and cancel pods from **Operator: Pods**, signing in their own wallet. No Stellar secret key is stored on the server.
 - **Demo data.** One command loads sample dorms, students, and bookings.
 
 ## Tech Stack
@@ -82,9 +82,9 @@ Finding student housing and compatible roommates is often slow and uncertain. **
 | Frontend       | Django Templates, Bootstrap 5, custom CSS    |
 | Database       | SQLite (development), PostgreSQL (production)|
 | Media          | Pillow (dorm images)                         |
-| Blockchain     | Python `stellar-sdk`, StellarWalletsKit      |
+| Blockchain     | `@stellar/stellar-sdk` (browser), Python `stellar-sdk` (verification), StellarWalletsKit |
 | Smart contract | Rust, `soroban-sdk`, Stellar CLI             |
-| Deployment     | gunicorn, WhiteNoise, Render                 |
+| Deployment     | Vercel, Supabase (PostgreSQL + Storage), WhiteNoise |
 | CI             | GitHub Actions                               |
 
 ## Project Structure
@@ -94,19 +94,19 @@ dormmatchchain/
 ├── .github/workflows/   # CI: Django tests and contract tests
 ├── accounts/            # Custom user model, sign-up and login
 ├── dormmatch/           # Dorms, bookings, views, and business rules
-│   ├── stellar.py       # Smart contract integration (stellar-sdk)
-│   └── management/commands/seed_demo.py
+│   ├── escrow.py        # Verifies DormEscrow transactions on Stellar (RPC, Horizon fallback)
+│   ├── settlement.py    # Applies verified transactions: holds, Paid, Refunded, pod status
+│   ├── escrow_views.py  # JSON endpoints + the staff Operator: Pods page
+│   └── management/commands/  # seed_demo, seed_escrow_demo, reconcile_escrow, reset_listings
 ├── django_project/      # Django settings, URLs, WSGI/ASGI
 ├── templates/           # HTML templates (home, listings, details, status)
-├── static/              # CSS, JS, images, Bootstrap vendor files
+├── static/              # CSS, JS (escrow.js, stellar-wallet.js), images, Bootstrap
 ├── blockchain/          # Stellar Soroban smart contract workspace
-│   ├── contracts/dorm-booking/src/   # DormMatchBooking (live app, frozen)
+│   ├── contracts/dorm-booking/src/   # DormMatchBooking (retired in phase 5)
 │   ├── contracts/dorm-escrow/src/    # DormEscrow: lib.rs, test.rs, demo.rs
 │   ├── scripts/deploy-dorm-escrow.sh # Reproducible testnet deploy + fee run
 │   └── deployments/     # testnet.json, dorm-escrow-testnet.json
 ├── docs/screenshots/
-├── build.sh             # Render build script
-├── render.yaml          # Render Blueprint
 ├── manage.py
 ├── requirements.txt
 ├── .env.example
@@ -188,32 +188,31 @@ Open http://127.0.0.1:8000 for the site and http://127.0.0.1:8000/admin for the 
 | `/booking-status/`     | The logged-in student's bookings         |
 | `/aboutus/`            | About DormMatch                          |
 | `/accounts/signup/`    | Student registration                     |
-| `/stellar/book/<id>/prepare/` | Builds the wallet transaction (JSON) |
-| `/stellar/book/<id>/submit/`  | Submits the signed transaction (JSON)|
+| `/operator/pods/`      | Staff: open, release and cancel pods     |
+| `/escrow/...`          | JSON endpoints that verify a transaction hash (hold, deposit, refund, open pod, release, cancel) |
 
 ## Booking Workflow
 
 ```
- Student pays with Stellar (book)
+ Operator opens a pod for a room (seats, deposit, deadline)
                   │
-       ┌──────────┴───────────┐
-       ▼                      ▼
-  Solo room              Shared room
-  Approved instantly     Waitlisted (payment in escrow)
-  payment released            │            │
-                              │            └─▶ student cancels → Cancelled, refunded
-                              │                admin declines  → Declined, refunded
-                              │ waitlist count == room capacity
-                              ▼
-               All waitlisted → Approved, payments released,
-               dorm marked occupied
+ Student: Pay ─▶ seat held 10 min (ForPayment) ─▶ deposit signed in wallet
+                  │                                   │
+                  │                    Django verifies the tx on Stellar
+                  ▼                                   ▼
+            hold expires                        Paid (receipt + StellarExpert link)
+                                                      │
+                    ┌─────────────────────────────────┴───────────────────┐
+                    ▼                                                     ▼
+     every seat paid → pod Full → operator releases       deadline passes or operator cancels
+     deposits paid to the operator (Released, final)      each student refunds their own deposit → Refunded
 ```
 
-There is no admin approval step: the smart contract decides. Approved bookings are final.
+There is no admin approval step: the contract enforces the rules, and Django only records what it has verified on the ledger.
 
-- **Solo rooms** always have a capacity of 1. Booking one approves it and marks the dorm as occupied.
-- **Shared rooms** cannot be approved one by one. They move to *Waiting* while the waitlist fills, then to *occupied* once it reaches capacity.
-- Deleting a shared-room booking moves approved residents back to *Waitlisted* and recalculates availability.
+- A pod is one round of filling a room: 1 seat for a solo room, up to 4 for a shared room.
+- A student holds at most one seat per pod. A 10-minute hold reserves the seat while they pay, so two students can't pay for the last bed.
+- `python manage.py reconcile_escrow` expires old holds and verifies any payment whose hash never reached the server (for example, a tab closed mid-payment), using the contract's recent events.
 
 ## Smart Contract (Stellar / Soroban)
 
@@ -252,91 +251,35 @@ Measured testnet fees (what the network charged, from `blockchain/deployments/do
 
 Reproduce: `blockchain/scripts/deploy-dorm-escrow.sh` (tests, builds, deploys, initializes, then calls every entry point once). Narrated demo: `cd blockchain && cargo test -p dorm-escrow demo -- --ignored --nocapture`.
 
-### DormMatchBooking (live app)
-
-The `blockchain/` folder also contains **`DormMatchBooking`**, a Soroban smart contract for the Stellar network. It applies the same booking rules as the Django app and handles payments trustlessly.
-
-### How it works
-
-1. The **admin** lists dorms with a room type, capacity, and price.
-2. A **student** calls `book`. The contract transfers the dorm price (native XLM) from the student into escrow, then settles it automatically:
-   - **Solo room:** the booking is approved and the payment released to the treasury at once.
-   - **Shared room:** the booking is waitlisted. The booking that fills the room approves every waitlisted booking and releases all their payments in the same transaction.
-3. A student can `cancel` a **waitlisted** booking and get a full refund. Approved bookings are final.
-4. The **admin** can `decline` a waitlisted booking as moderation, which also refunds the student. No normal flow depends on it.
-
-### Contract interface
-
-| Function                                                  | Caller  | Description                                  |
-| --------------------------------------------------------- | ------- | -------------------------------------------- |
-| `__constructor(admin, token, treasury)`                   | deploy  | Sets the admin, payment token, and treasury  |
-| `list_dorm(name, location, room_type, capacity, price)`   | admin   | Adds a dorm and returns its ID               |
-| `update_dorm(dorm_id, price, active)`                     | admin   | Changes the price or availability            |
-| `book(student, dorm_id)`                                  | student | Pays, then approves (solo) or waitlists (shared); returns a booking ID |
-| `cancel(student, booking_id)`                             | student | Refunds a waitlisted booking                 |
-| `decline(booking_id)`                                     | admin   | Declines and refunds a waitlisted booking (moderation) |
-| `set_admin(addr)` / `set_treasury(addr)`                  | admin   | Updates configuration                        |
-| `get_dorm`, `get_booking`, `get_dorm_bookings`, `get_student_bookings`, `has_open_booking` | anyone | Read-only views |
-
-The contract also emits events (`DormListed`, `BookingRequested`, `BookingStatusChanged`, `DormStatusChanged`) so off-chain services such as the Django backend can stay in sync.
-
 ### Paying with a Stellar wallet
 
-The Django app is connected to the contract through `dormmatch/stellar.py`, which uses the Python [`stellar-sdk`](https://github.com/StellarCN/py-stellar-base).
-
 ```
- Browser (wallet)              Django server                 Stellar network
- ────────────────              ─────────────                 ───────────────
- Link wallet (once):
- Connect wallet ─────────────▶ issue one-time challenge
- Sign message (free) ────────▶ verify signature, save stellar_address
- Each booking:
- Pay ────────────────────────▶ check it's the linked wallet,
-                               build `book` tx (simulated) ─▶ RPC
- Sign tx in wallet ◀────────── unsigned XDR
- Signed XDR ─────────────────▶ check it's the exact call ──▶ submit, wait for success
-                               read booking on-chain ◀──────
- Redirect to success ◀──────── save BookingStatus (tx hash)
+ Browser (wallet)                          Django server                       Stellar testnet
+ ────────────────                          ─────────────                       ───────────────
+ Link wallet (once): sign a one-time challenge ─▶ verify, save the address
+ Pay ───────────────────────────────────────────▶ hold a seat (10 min), lock the deposit
+ Balance check ───────────────────────────────────────────────────────────────▶ Horizon
+ Build deposit(), simulate + assemble ─────────────────────────────────────────▶ Soroban RPC
+ Sign in Freighter, submit, poll until final ──────────────────────────────────▶ Soroban RPC
+ tx hash ───────────────────────────────────────▶ fetch the tx itself ─────────▶ Soroban RPC
+                                                 check contract, function, wallet,
+                                                 pod, amount, XLM transfer, event
+ Receipt ◀──────────────────────────────────────── booking Paid, ledger row with fee
 ```
 
-The server only accepts payment from the wallet linked to the account, and only submits the exact `book` call it prepared, for the same contract, student, and dorm. Any other signed transaction is rejected. Wallet binding lives in `accounts/wallet.py` and the browser side in `static/js/stellar-wallet.js`.
+The browser side is `static/js/escrow.js` (`@stellar/stellar-sdk` 17.5.0 and StellarWalletsKit); verification is `dormmatch/escrow.py`, and `dormmatch/settlement.py` applies verified results. Release, cancel and refund use the same pipeline. Wallet binding lives in `accounts/wallet.py` and `static/js/stellar-wallet.js`.
 
-**To enable it**, set these in `.env`:
+**To enable it**, set the contract in `.env` (no secret key is needed):
 
 ```bash
-STELLAR_CONTRACT_ID=CAL63BMZARZE3HLVBKFTKIB3MTP7TI5DMZXPFGLQDBIVBNTY4AMQOVIN
-STELLAR_ADMIN_SECRET=S...   # contract admin key, for the admin actions (listing, declining)
+STELLAR_ESCROW_CONTRACT_ID=CAY6XZGIXJD4J7CFKYB4M5IHLFCUIKWWGF6I2IXLYCVPYWC7CNZE3XTN
 ```
 
-Then give a dorm a **price in XLM** and an **on-chain dorm ID** in the Django admin, or select it and run **List selected dorms on Stellar**. Students link their wallet from **My Bookings**, then the booking page shows a **Pay with your wallet** button. They need a Stellar wallet such as the [Freighter](https://www.freighter.app/) (Varial) extension set to *Testnet* and a funded account (use the Friendbot in the wallet).
+Then, as a staff user with a linked wallet, open a pod for a room from **Operator: Pods**. Students link their wallet from **My Bookings** and pay from the room page. They need a Stellar wallet such as [Freighter](https://www.freighter.app/) (Varial) set to *Testnet* and a funded account. For a local walkthrough, `python manage.py seed_escrow_demo` creates an operator, two students and two 2-seat rooms; a recorded run is in [`docs/demo/week3-testnet-run.md`](docs/demo/week3-testnet-run.md).
 
-**Admin actions** on bookings paid with Stellar:
+### DormMatchBooking (retired)
 
-| Action                                         | Contract call | Effect                                       |
-| ---------------------------------------------- | ------------- | -------------------------------------------- |
-| Decline and refund on Stellar (waitlisted only) | `decline`     | Refunds the student's XLM and frees the bed  |
-
-Approving and waitlisting need no admin action: the contract does both when the student books.
-
-### 🚀 Live Deployment (Stellar Testnet)
-
-| Item              | Value |
-| ----------------- | ----- |
-| **Contract ID**   | [`CAL63BMZARZE3HLVBKFTKIB3MTP7TI5DMZXPFGLQDBIVBNTY4AMQOVIN`](https://stellar.expert/explorer/testnet/contract/CAL63BMZARZE3HLVBKFTKIB3MTP7TI5DMZXPFGLQDBIVBNTY4AMQOVIN) |
-| Network           | Stellar Testnet (`Test SDF Network ; September 2015`) |
-| Payment token     | Native XLM (`CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC`) |
-| Admin / Treasury  | `GAMQ46K2HEBNQBUJFLPK7QKJM6B6ZCEVGQQPZFTMFIXPNRNKLPOJEFQG` |
-| Deploy transaction| [`5805c092…2ddc3`](https://stellar.expert/explorer/testnet/tx/5805c092dfdaf9a5f58a184780830a0e5e9548ad953964f4f9edbd1c8f92ddc3) |
-| Explore & invoke  | [Stellar Lab](https://lab.stellar.org/r/testnet/contract/CAL63BMZARZE3HLVBKFTKIB3MTP7TI5DMZXPFGLQDBIVBNTY4AMQOVIN) |
-
-Four sample Philippine listings are on-chain: **#1 Casa Verde Studio** (Sampaloc, solo, 1.5 XLM), **#2 Lumina Loft 5F** (Katipunan, solo, women only, 2 XLM), **#3 Taft Hub Room 304** (Malate, 4 beds, men only, 0.75 XLM) and **#4 Maginhawa Pods A** (Teachers Village, 4 pods, 0.5 XLM). The matching Django data comes from `dormmatch/sample_listings.py`: `python manage.py seed_demo` loads it into an empty database, and `python manage.py reset_listings --yes` wipes all listings and bookings and recreates it (pair it with a freshly deployed contract). Full deployment details are in [`blockchain/deployments/testnet.json`](blockchain/deployments/testnet.json).
-
-Read a dorm from the live contract:
-
-```bash
-stellar contract invoke --id CAL63BMZARZE3HLVBKFTKIB3MTP7TI5DMZXPFGLQDBIVBNTY4AMQOVIN \
-  --network testnet --source <YOUR_IDENTITY> --send=no -- get_dorm --dorm_id 2
-```
+`blockchain/contracts/dorm-booking` holds **DormMatchBooking**, the contract the app used before phase 5 (deployed as [`CAL63BMZ…QOVIN`](https://stellar.expert/explorer/testnet/contract/CAL63BMZARZE3HLVBKFTKIB3MTP7TI5DMZXPFGLQDBIVBNTY4AMQOVIN), see `blockchain/deployments/testnet.json`). Bookings made with it stay in the database as history (Waitlisted, Approved, Declined); the app no longer calls it.
 
 ### Build and test
 
@@ -353,59 +296,47 @@ stellar contract build
 ### Deploy to Testnet
 
 ```bash
-# Create and fund a testnet identity
-stellar keys generate admin --network testnet --fund
+# Tests, builds, deploys and initializes DormEscrow, then calls every entry point once
+blockchain/scripts/deploy-dorm-escrow.sh
 
-# Address of the native XLM asset contract on testnet
-stellar contract id asset --asset native --network testnet
-
-# Deploy, passing constructor arguments after `--`
-stellar contract deploy \
-  --wasm target/wasm32v1-none/release/dorm_booking.wasm \
-  --source admin \
-  --network testnet \
-  -- \
-  --admin admin \
-  --token <XLM_ASSET_CONTRACT_ID> \
-  --treasury <TREASURY_ADDRESS>
-```
-
-Example invocation:
-
-```bash
-stellar contract invoke --id <CONTRACT_ID> --source admin --network testnet -- \
-  list_dorm --name "Class A Solo" --location "Manila" --room_type Solo --capacity 1 --price 5000000
+# Guided live demo of the contract from the terminal
+blockchain/scripts/demo-dorm-escrow.sh
 ```
 
 ## Data Model
 
 **`CustomUser`** (`accounts`): username, name and suffix, birthday (with a computed age), gender, contact number, email, school, degree program.
 
-**`DormAccommodation`** (`dormmatch`): name, location, room type (Solo/Shared), resident capacity, occupied status (No/Yes/Waiting), price, description, waitlist count, image, price in XLM, on-chain dorm ID.
+**`DormAccommodation`** (`dormmatch`): name, location, room type (Solo/Shared), resident capacity, price, price in XLM, gender policy, owner, images.
 
-**`BookingStatus`** (`dormmatch`): student, dorm, booking date and time, amount, status (Verify/Waitlisted/Approved/Declined), payment reference, and, for wallet payments, the on-chain booking ID, wallet address, and transaction hash.
+**`Pod`** (`dormmatch`): one round of filling a room in DormEscrow: contract pod ID, operator wallet, capacity, deposit, deadline, status, and the unique open/release/cancel transaction hashes.
+
+**`BookingStatus`** (`dormmatch`): student, dorm, pod, locked deposit, status (ForPayment/Paid/Refunded/Expired; older bookings keep Waitlisted/Approved/Declined), wallet address, and the unique deposit and refund transaction hashes with the verification time.
+
+**`StellarTransaction`** (`dormmatch`): read-only ledger of every verified on-chain effect, with amount, network fee and ledger number.
+
+The full design is in [`docs/data-model.md`](docs/data-model.md).
 
 ## Deployment
 
-The repository includes a [Render Blueprint](https://render.com/docs/blueprint-spec) (`render.yaml`) that creates the web service and a PostgreSQL database.
+Production runs on **Vercel** (`vercel.json`) with **Supabase** for PostgreSQL and media storage. Apply migrations to the production database before deploying code that needs them:
 
-1. On [Render](https://render.com), choose **New → Blueprint** and connect this repository.
-2. Set `STELLAR_ADMIN_SECRET` when prompted, or leave it empty to disable the admin actions.
-3. Deploy. `build.sh` installs dependencies, collects static files, and runs migrations.
-4. Create an admin account from the service's **Shell** tab: `python manage.py createsuperuser`.
+```bash
+python manage.py migrate   # with DATABASE_URL pointing at Supabase
+```
 
 Production settings come from environment variables:
 
-| Variable               | Purpose                                              |
-| ---------------------- | ---------------------------------------------------- |
-| `DJANGO_SECRET_KEY`    | Secret key (generated by Render)                     |
-| `DJANGO_DEBUG`         | `False` in production                                |
-| `DJANGO_ALLOWED_HOSTS` | Extra hostnames (Render's own is added automatically)|
-| `DATABASE_URL`         | PostgreSQL connection string                         |
-| `STELLAR_CONTRACT_ID`  | Enables Stellar wallet payments                      |
-| `STELLAR_ADMIN_SECRET` | Contract admin key for the admin actions             |
+| Variable                     | Purpose                                                   |
+| ---------------------------- | --------------------------------------------------------- |
+| `DJANGO_SECRET_KEY`          | Secret key                                                |
+| `DJANGO_DEBUG`               | `False` in production                                     |
+| `DJANGO_ALLOWED_HOSTS`       | Hostnames the site is served on                           |
+| `DATABASE_URL`               | PostgreSQL connection string                              |
+| `STELLAR_ESCROW_CONTRACT_ID` | DormEscrow contract; turns wallet payments on             |
+| `S3_*`                       | Media storage (see `.env.example`)                        |
 
-> **Note:** Render's free web services have no persistent disk, so uploaded dorm images are lost on redeploy. Use a persistent disk or object storage for production media.
+`STELLAR_CONTRACT_ID` and `STELLAR_ADMIN_SECRET` from before phase 5 are no longer read and can be deleted. Run `python manage.py reconcile_escrow` periodically (or by hand) to expire holds and catch payments whose confirmation never reached the server.
 
 ## Running Tests
 

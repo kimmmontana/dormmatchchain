@@ -1,0 +1,13 @@
+{% load static %}
+{# Network settings for static/js/escrow.js. Include once on any page with [data-escrow-action] buttons. #}
+{% if escrow_enabled %}
+<div id="escrow-config" hidden
+     data-contract-id="{{ escrow.contract_id }}"
+     data-rpc-url="{{ escrow.rpc_url }}"
+     data-horizon-url="{{ escrow.horizon_url }}"
+     data-network-passphrase="{{ escrow.network_passphrase }}"
+     data-explorer-url="{{ escrow.explorer_url }}"
+     data-linked-address="{{ linked_wallet }}"
+     data-csrf="{{ csrf_token }}"></div>
+<script type="module" src="{% static 'js/escrow.js' %}"></script>
+{% endif %}
