@@ -66,6 +66,10 @@ def to_xlm(stroops):
     return Decimal(stroops) / STROOPS_PER_XLM
 
 
+def explorer_tx_url(tx_hash):
+    return f"{settings.STELLAR_EXPLORER_URL}/tx/{tx_hash}"
+
+
 def is_tx_hash(value):
     return isinstance(value, str) and bool(TX_HASH_RE.match(value))
 

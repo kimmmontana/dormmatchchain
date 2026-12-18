@@ -530,7 +530,7 @@ Payout still goes to the single `treasury` address. `DormMatchBooking` is frozen
 
 ### `DormEscrow` (phase 4)
 
-**Status: deployed to testnet** as `CAY6XZGIXJD4J7CFKYB4M5IHLFCUIKWWGF6I2IXLYCVPYWC7CNZE3XTN` (see `blockchain/deployments/dorm-escrow-testnet.json` and the README fee table). 31 contract tests passing. The live app still uses `DormMatchBooking` until phase 5.
+**Status: deployed to testnet** as `CAY6XZGIXJD4J7CFKYB4M5IHLFCUIKWWGF6I2IXLYCVPYWC7CNZE3XTN` (see `blockchain/deployments/dorm-escrow-testnet.json` and the README fee table). 31 contract tests passing. **Phase 5 (week 3): the app now books through DormEscrow** (see below); `DormMatchBooking` is no longer called.
 
 File: `blockchain/contracts/dorm-escrow/src/lib.rs`. Deposits are held in the token set by `init` (the native XLM Stellar Asset Contract on testnet).
 
@@ -567,6 +567,8 @@ Each phase is its own branch and pull request with tests. Production (Supabase) 
 | 7 | **Renames and cleanup:** `DormAccommodation` → `Dormitory`, `BookingStatus` → `Booking`, `book_status` → `status`; drop `num_waitlist`, `occupied_status`, `Verify`, QR fields, retired statuses and `DormMatchBooking` fields; remove old `CustomUser` profile columns. The PHP `price` stays (decision 22) | Medium (only after 1–6 are verified) |
 | 8 | **Roommate matching:** `RoommatePreference`, quiz, scores on waitlist pages (after the sprint) | Low (additive) |
 | 9 | **UI redesign:** approved design system applied page by page (after the sprint) | Low |
+
+**Status: phase 5 done (week 3).** Booking runs on `DormEscrow`: `Pod` model, `ForPayment → Paid → Refunded` (plus `Expired`), unique deposit/refund/pod transaction hashes (`dormmatch` migration 0012, additive only). The browser builds, simulates, signs and submits every call (`static/js/escrow.js`); Django verifies the finalized transaction on Soroban RPC, with a Horizon fallback for history older than ~7 days, before changing anything (`dormmatch/escrow.py`, `dormmatch/settlement.py`). Receipts link to StellarExpert; pod seats are read live from the contract; staff run pods from **Operator: Pods**; `reconcile_escrow` expires holds and recovers payments whose hash never reached the server. The old `book` flow, `dormmatch/stellar.py`, `dormmatch/ledger.py` and `STELLAR_ADMIN_SECRET` are removed: the server holds no Stellar key. End-to-end run: `docs/demo/week3-testnet-run.md`. The renames and column drops stay in phase 7.
 
 **Status: phase 3 done.** `CustomerProfile` and `WalletChallenge` added (`accounts` migrations 0002 and 0003, which copy every user's student fields into a profile); signup, the gender check, the waitlist resident details and the admin read the profile; the old `CustomUser` columns stay until phase 5. Wallet binding is live, and booking requires the bound wallet.
 

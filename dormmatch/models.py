@@ -160,11 +160,6 @@ class DormAccommodation(models.Model):
     def listing_status(self):
         return 'Fully booked' if self.is_fully_booked else 'Open'
 
-    @property
-    def is_on_stellar(self):
-        """Listed on the contract with an XLM price, so it can be booked."""
-        return self.chain_dorm_id is not None and self.price_xlm is not None
-
     def allows_gender(self, gender):
         """Soft gender-policy check (the contract doesn't know genders)."""
         if self.gender_policy == 'All':

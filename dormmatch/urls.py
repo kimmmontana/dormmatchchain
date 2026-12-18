@@ -1,5 +1,5 @@
 from django.urls import path
-from .views import stellar_prepare_booking, stellar_submit_booking, HomePageView, WaitlistPageView, SolodormPageView, AboutusPageView, SoloDormDetailView, SuccessPageView, BookingStatusListView, WaitlistDormDetailView
+from .views import HomePageView, WaitlistPageView, SolodormPageView, AboutusPageView, SoloDormDetailView, SuccessPageView, BookingStatusListView, WaitlistDormDetailView
 from . import escrow_views
 
 urlpatterns = [
@@ -11,8 +11,6 @@ urlpatterns = [
     path('solodorm/<int:pk>/', SoloDormDetailView.as_view(), name='solo_detail'),
     path("success/", SuccessPageView.as_view(template_name="success.html"), name="success"),
     path('booking-status/', BookingStatusListView.as_view(), name='booking-status'),
-    path('stellar/book/<int:pk>/prepare/', stellar_prepare_booking, name='stellar_prepare_booking'),
-    path('stellar/book/<int:pk>/submit/', stellar_submit_booking, name='stellar_submit_booking'),
     # DormEscrow (phase 5): the browser submits; these verify the tx hash on Stellar.
     path('escrow/pods/<int:pk>/hold/', escrow_views.hold_seat, name='escrow_hold_seat'),
     path('escrow/bookings/<int:pk>/deposit/', escrow_views.confirm_deposit, name='escrow_confirm_deposit'),

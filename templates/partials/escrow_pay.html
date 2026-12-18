@@ -1,7 +1,11 @@
 {# DormEscrow booking panel (phase 5). Expects `dorm`, `pod`, `pod_seats`, `pod_seats_open`, `my_pod_booking`, `gender_ok`, `linked_wallet`. #}
 <div class="d-flex justify-content-center">
   <div class="escrow-panel p-4 rounded-3 text-center" data-escrow-panel>
-    {% if not pod %}
+    {% if not pod and released_pod %}
+      <h3 class="h4 fw-bold mb-2">Fully booked</h3>
+      <p class="mb-0 escrow-muted">Every seat in pod #{{ released_pod.chain_pod_id }} was paid and released to the operator. <a class="link-light" href="{{ stellar_explorer_url }}/tx/{{ released_pod.release_tx_hash }}" target="_blank" rel="noopener">View the release on StellarExpert</a></p>
+
+    {% elif not pod %}
       <h3 class="h4 fw-bold mb-2">Not open for deposits yet</h3>
       <p class="mb-0 escrow-muted">The dorm operator hasn't opened a booking round for this room yet. Check back soon.</p>
 

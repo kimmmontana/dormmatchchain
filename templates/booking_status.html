@@ -10,7 +10,7 @@
             <p class="lead text-muted">Track your booking history and current status here.</p>
         </div>
 
-        {% if stellar_enabled or escrow_enabled %}{% if user.customer_profile %}
+        {% if stellar_enabled %}{% if user.customer_profile %}
         <div class="mx-auto" style="max-width: 720px;">{% include "partials/wallet_connect.html" %}</div>{% endif %}
         {% endif %}
 

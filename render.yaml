@@ -23,7 +23,5 @@ services:
         fromDatabase:
           name: dormmatch-db
           property: connectionString
-      - key: STELLAR_CONTRACT_ID
-        value: CB3PBY7GGWEZFD35YSKUT65NSDYE3AVM7C5OCFXELOY6NJKHDUGMR2FQ
-      - key: STELLAR_ADMIN_SECRET
-        sync: false
+      - key: STELLAR_ESCROW_CONTRACT_ID
+        value: CAY6XZGIXJD4J7CFKYB4M5IHLFCUIKWWGF6I2IXLYCVPYWC7CNZE3XTN

@@ -46,7 +46,7 @@ Release, cancel and refund go through the same steps with their own function, si
 | 7 | **Catch-up command** `reconcile_escrow` | Verifies any submitted hash the browser didn't confirm (tab closed mid-payment) and expires old holds. Safe to run twice. |
 | 8 | **Tests** | Verifier tests with recorded RPC responses: wrong wallet, wrong pod, wrong amount, failed tx, other contract, reused hash. Plus view tests for every endpoint. |
 | 9 | **Testnet run + evidence** | Full shared-room run locally on testnet with separate Freighter wallets, then the recording and screenshots the SOW asks for. |
-| 10 | **Cleanup + cutover** | Remove the old `book` flow and `STELLAR_ADMIN_SECRET`. Point the site at DormEscrow (you change `STELLAR_CONTRACT_ID` in Vercel). |
+| 10 | **Cleanup + cutover** | Remove the old `book` flow and `STELLAR_ADMIN_SECRET`. Point the site at DormEscrow (you set `STELLAR_ESCROW_CONTRACT_ID` in Vercel and can delete `STELLAR_CONTRACT_ID` and `STELLAR_ADMIN_SECRET`). |
 
 ## Checkpoints with you
 

@@ -299,7 +299,7 @@ class StudentPageTests(EscrowEndpointTestCase):
         self.assertIn("from our verified records", page)
 
     def test_room_without_a_pod(self, get_pod):
-        Pod.objects.filter(pk=self.pod.pk).update(status="Released")
+        Pod.objects.filter(pk=self.pod.pk).update(status="Cancelled")
         page = self.room_page().content.decode()
         self.assertIn("Not open for deposits yet", page)
         self.assertNotIn("data-escrow-action", page)
@@ -513,3 +513,48 @@ class ReconcileCommandTests(EscrowEndpointTestCase):
             self.run_command(events)
             self.assertIn("verified 0", self.run_command(events))
         self.assertEqual(StellarTransaction.objects.filter(action="deposit").count(), 1)
+
+
+class CleanupTests(EscrowEndpointTestCase):
+    """Phase 5 cutover: DormEscrow is the only booking flow."""
+
+    def test_old_booking_endpoints_are_gone(self):
+        from django.urls import NoReverseMatch
+        for name in ("stellar_prepare_booking", "stellar_submit_booking"):
+            with self.assertRaises(NoReverseMatch):
+                reverse(name, args=[1])
+
+    def test_no_stellar_secret_setting(self):
+        from django.conf import settings
+        self.assertFalse(hasattr(settings, "STELLAR_ADMIN_SECRET"))
+
+    @patch.object(escrow, "get_pod", return_value={"status": "Open", "seats_taken": 1, "seats_refunded": 0, "capacity": 2})
+    def test_waitlist_lists_students_with_a_paid_seat(self, get_pod):
+        resident = make_user("paolo", gender="Cisgender Male", wallet=Keypair.random().public_key)
+        self.paid_booking(resident)
+        page = self.client.get(reverse("waitlist_detail", args=[self.dorm.pk])).content.decode()
+        self.assertIn("Cisgender Male", page)
+        self.assertIn("UST", page)
+
+    def test_ledger_admin_is_read_only_and_links_to_explorer(self):
+        from django.contrib.auth import get_user_model
+        self.paid_booking(tx_hash=H1)
+        boss = get_user_model().objects.create_superuser(username="boss", email="b@example.com", password="pw")
+        self.client.force_login(boss)
+        page = self.client.get(reverse("admin:dormmatch_stellartransaction_changelist"))
+        self.assertContains(page, f"/tx/{H1}")
+        self.assertNotContains(page, "Add stellar transaction")
+        self.assertEqual(self.client.get(reverse("admin:dormmatch_stellartransaction_add")).status_code, 403)
+        self.assertEqual(self.client.get(reverse("admin:dormmatch_pod_changelist")).status_code, 200)
+
+
+class ReleasedRoomTests(EscrowEndpointTestCase):
+    def test_room_with_a_released_pod_reads_fully_booked_and_lists_residents(self):
+        resident = make_user("paolo", gender="Cisgender Male", wallet=Keypair.random().public_key)
+        self.paid_booking(resident)
+        Pod.objects.filter(pk=self.pod.pk).update(status="Released", release_tx_hash=H3)
+        page = self.client.get(reverse("waitlist_detail", args=[self.dorm.pk])).content.decode()
+        self.assertIn("Fully booked", page)
+        self.assertIn(f"/tx/{H3}", page)
+        self.assertIn("Cisgender Male", page)
+        self.assertNotIn("data-escrow-action", page)
