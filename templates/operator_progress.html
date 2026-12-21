@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+
+{% block title %}Operator: Progress{% endblock %}
+
+{% block content %}
+<section class="py-5" style="background-color: #f9f9f9;">
+  <div class="container" style="max-width: 960px;">
+    <p class="escrow-eyebrow mb-1">Operator · Sprint validation (SOW §6.3)</p>
+    <h1 class="fw-bold">Progress: {{ met }} of {{ metrics|length }} targets met</h1>
+    <p class="text-muted">Counted only from verified records: a deposit counts once its transaction is verified on Stellar, a pod once its release or refund is. Staff accounts are not counted as testers.</p>
+
+    <div class="card border-0 shadow-sm mb-5">
+      <div class="table-responsive">
+        <table class="table align-middle mb-0">
+          <thead class="table-light">
+            <tr><th>Target</th><th class="text-end">Now</th><th class="text-end">Needed</th><th class="text-end">Status</th></tr>
+          </thead>
+          <tbody>
+            {% for m in metrics %}
+            <tr>
+              <td>{{ m.label }}</td>
+              <td class="text-end fw-semibold">{{ m.display }}</td>
+              <td class="text-end text-muted">{{ m.target_display }}</td>
+              <td class="text-end">
+                {% if m.met %}<span class="badge bg-success">Met</span>
+                {% else %}<span class="badge bg-warning text-dark">{{ m.remaining|floatformat:"-2" }} to go</span>{% endif %}
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="d-flex justify-content-between align-items-center mb-2">
+      <h2 class="h4 fw-bold mb-0">Survey responses</h2>
+      <a class="btn btn-sm btn-outline-primary" href="{% url 'feedback_csv' %}">Download CSV</a>
+    </div>
+    {% if feedback %}
+    <div class="card border-0 shadow-sm">
+      <ul class="list-group list-group-flush">
+        {% for f in feedback %}
+        <li class="list-group-item">
+          <div class="d-flex justify-content-between flex-wrap gap-2">
+            <strong>{{ f.user.get_username }} · {{ f.rating }}/5</strong>
+            <span class="small text-muted">{{ f.booking.dorm_id.dorm_name }} · {{ f.created_at|date:"M j, g:i A" }}</span>
+          </div>
+          <div class="small text-muted">Wallet setup: {{ f.get_wallet_setup_display|default:"—" }} · Would trust with a real deposit: {% if f.trust_escrow is None %}—{% elif f.trust_escrow %}yes{% else %}no{% endif %}</div>
+          {% if f.comment %}<p class="mb-0 mt-1">{{ f.comment }}</p>{% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% else %}
+    <p class="text-muted">No responses yet. The survey appears on a tester's My Bookings page after their first verified deposit.</p>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

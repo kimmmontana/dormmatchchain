@@ -3,7 +3,7 @@ from django.utils import timezone
 from django.utils.html import format_html
 
 from .models import (BookingStatus, ChainTransaction, DormAccommodation, DormitoryImage, LandOwner, Pod,
-                     StellarTransaction)
+                     StellarTransaction, TesterFeedback)
 from . import escrow
 
 '''
@@ -124,6 +124,13 @@ class ChainTransactionAdmin(admin.ModelAdmin):
         return explorer_link(row.tx_hash)
 
 
+class TesterFeedbackAdmin(admin.ModelAdmin):
+    list_display = ('created_at', 'user', 'rating', 'wallet_setup', 'trust_escrow', 'booking', 'comment')
+    list_filter = ('rating', 'wallet_setup', 'trust_escrow')
+    search_fields = ('user__username', 'wallet_address', 'comment')
+    readonly_fields = ('user', 'booking', 'wallet_address', 'created_at')
+
+
 class LandOwnerAdmin(admin.ModelAdmin):
     list_display = ('display_name', 'owner_type', 'contact_number', 'is_verified', 'is_active', 'dorm_count')
     list_filter = ('owner_type', 'is_verified', 'is_active')
@@ -169,5 +176,6 @@ admin.site.register(DormAccommodation, DormAccommodationAdmin)
 admin.site.register(BookingStatus, BookingStatusAdmin)
 admin.site.register(Pod, PodAdmin)
 admin.site.register(ChainTransaction, ChainTransactionAdmin)
+admin.site.register(TesterFeedback, TesterFeedbackAdmin)
 admin.site.register(LandOwner, LandOwnerAdmin)
 admin.site.register(StellarTransaction, StellarTransactionAdmin)

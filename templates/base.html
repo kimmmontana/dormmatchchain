@@ -40,7 +40,7 @@
                             </a>
                             <ul class="dropdown-menu dropdown-menu-end shadow">
                                 <li><a class="dropdown-item" href="{% url 'booking-status' %}">My Bookings</a></li>
-                                {% if user.is_staff and escrow_enabled %}<li><a class="dropdown-item" href="{% url 'operator_pods' %}">Operator: Pods</a></li>{% endif %}
+                                {% if user.is_staff and escrow_enabled %}<li><a class="dropdown-item" href="{% url 'operator_pods' %}">Operator: Pods</a></li><li><a class="dropdown-item" href="{% url 'operator_progress' %}">Operator: Progress</a></li>{% endif %}
                                 <li>
                                     <form method="post" action="{% url 'logout' %}">
                                         {% csrf_token %}
@@ -117,7 +117,7 @@
                             </a>
                             <ul class="dropdown-menu dropdown-menu-end" aria-labelledby="userDropdown">
                                 <li><a class="dropdown-item" href="{% url 'booking-status' %}">My Bookings</a></li>
-                                {% if user.is_staff and escrow_enabled %}<li><a class="dropdown-item" href="{% url 'operator_pods' %}">Operator: Pods</a></li>{% endif %}
+                                {% if user.is_staff and escrow_enabled %}<li><a class="dropdown-item" href="{% url 'operator_pods' %}">Operator: Pods</a></li><li><a class="dropdown-item" href="{% url 'operator_progress' %}">Operator: Progress</a></li>{% endif %}
                                 <li>
                                     <form method="post" action="{% url 'logout' %}">
                                         {% csrf_token %}

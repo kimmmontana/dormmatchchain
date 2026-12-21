@@ -106,6 +106,16 @@ class BookingStatusListView(LoginRequiredMixin, ListView):
             .order_by('-pk')
         )
 
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        from .escrow_views import FeedbackForm
+        from .models import TesterFeedback
+        user = self.request.user
+        context['survey_booking'] = survey_booking(user)
+        context['survey_done'] = TesterFeedback.objects.filter(user=user).exists()
+        context['survey_form'] = FeedbackForm()
+        return context
+
 
 
 class AboutusPageView(TemplateView):
@@ -114,6 +124,14 @@ class AboutusPageView(TemplateView):
 
 class SuccessPageView(TemplateView):
     template_name = 'success.html'
+
+
+def survey_booking(user):
+    """The tester's latest verified escrow booking, or None. The survey opens after a verified deposit."""
+    return (
+        BookingStatus.objects.filter(user_id=user, pod__isnull=False, book_status__in=('Paid', 'Refunded'))
+        .exclude(deposit_tx_hash=None).order_by('-pk').first()
+    )
 
 
 def _gender(user):

@@ -526,3 +526,30 @@ class ChainTransaction(models.Model):
     @property
     def explorer_url(self):
         return f"{settings.STELLAR_EXPLORER_URL}/tx/{self.tx_hash}"
+
+
+class TesterFeedback(models.Model):
+    """Post-test survey (phase 6): one response per tester, tied to the booking
+    they paid on testnet. Feeds the SOW target of 20 responses averaging 4.0+."""
+
+    RATING_CHOICES = [(n, str(n)) for n in range(1, 6)]
+    WALLET_SETUP_CHOICES = [('easy', 'Easy'), ('ok', 'Okay'), ('hard', 'Hard')]
+
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='tester_feedback')
+    booking = models.ForeignKey(BookingStatus, on_delete=models.PROTECT, related_name='feedback')
+    wallet_address = models.CharField(max_length=56)
+    rating = models.PositiveSmallIntegerField(
+        choices=RATING_CHOICES, help_text='How was booking and paying your deposit? 1 (poor) to 5 (great).'
+    )
+    wallet_setup = models.CharField(max_length=4, choices=WALLET_SETUP_CHOICES, blank=True)
+    trust_escrow = models.BooleanField(
+        null=True, blank=True, help_text='Would you trust this escrow with a real dorm deposit?'
+    )
+    comment = models.TextField(blank=True, max_length=2000)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"{self.user} rated {self.rating}/5"

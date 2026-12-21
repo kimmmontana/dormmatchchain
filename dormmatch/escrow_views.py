@@ -15,13 +15,15 @@ from django.conf import settings
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
 from django.http import JsonResponse
-from django.shortcuts import get_object_or_404, render
+from django import forms
+from django.contrib import messages
+from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.views.decorators.http import require_POST
 
 from . import escrow, settlement
-from .models import BookingStatus, DormAccommodation, Pod
-from .views import _bound_wallet, _gender, _read_json
+from .models import BookingStatus, DormAccommodation, Pod, TesterFeedback
+from .views import _bound_wallet, _gender, _read_json, survey_booking
 
 logger = logging.getLogger(__name__)
 
@@ -263,3 +265,91 @@ def monitor_run(request):
     summary = command.run_once(audit=True)
     status = 200 if not summary.get('audit_problems') else 409
     return JsonResponse({'status': 'ok' if status == 200 else 'audit_problems', **summary}, status=status)
+
+
+# ----------------------------------------------------------------------
+# Tester survey
+# ----------------------------------------------------------------------
+
+
+class FeedbackForm(forms.ModelForm):
+    rating = forms.TypedChoiceField(choices=TesterFeedback.RATING_CHOICES, coerce=int, widget=forms.RadioSelect)
+
+    class Meta:
+        model = TesterFeedback
+        fields = ['rating', 'wallet_setup', 'trust_escrow', 'comment']
+        widgets = {
+            'wallet_setup': forms.RadioSelect,
+            'trust_escrow': forms.RadioSelect(choices=[(True, 'Yes'), (False, 'No')]),
+            'comment': forms.Textarea(attrs={'rows': 3, 'maxlength': 2000, 'class': 'form-control'}),
+        }
+
+
+@login_required
+@require_POST
+def submit_feedback(request):
+    """Save the tester survey (one per tester) and go back to My Bookings."""
+    booking = survey_booking(request.user)
+    if booking is None:
+        messages.error(request, 'The survey opens after your first verified deposit.')
+        return redirect('booking-status')
+    if TesterFeedback.objects.filter(user=request.user).exists():
+        messages.info(request, 'Thanks, we already have your answers.')
+        return redirect('booking-status')
+    form = FeedbackForm(request.POST)
+    if not form.is_valid():
+        messages.error(request, 'Please pick a rating from 1 to 5.')
+        return redirect('booking-status')
+    feedback = form.save(commit=False)
+    feedback.user = request.user
+    feedback.booking = booking
+    feedback.wallet_address = booking.wallet_address
+    feedback.save()
+    messages.success(request, 'Thank you! Your feedback helps us get DormMatch ready for real deposits.')
+    return redirect('booking-status')
+
+
+# ----------------------------------------------------------------------
+# Staff: validation progress and survey export
+# ----------------------------------------------------------------------
+
+
+def _staff_only(request):
+    if not request.user.is_staff:
+        raise PermissionDenied
+
+
+@login_required
+def operator_progress(request):
+    """The SOW §6.3 targets with live counts from verified records."""
+    _staff_only(request)
+    from . import progress
+    rows = progress.metrics()
+    return render(request, 'operator_progress.html', {
+        'metrics': rows,
+        'met': sum(r['met'] for r in rows),
+        'feedback': TesterFeedback.objects.select_related('user', 'booking__dorm_id')[:50],
+    })
+
+
+@login_required
+def feedback_csv(request):
+    """All survey responses as CSV (the SOW's survey export)."""
+    import csv
+
+    from django.http import HttpResponse
+
+    _staff_only(request)
+    response = HttpResponse(content_type='text/csv')
+    response['Content-Disposition'] = 'attachment; filename="dormmatch-tester-survey.csv"'
+    writer = csv.writer(response)
+    writer.writerow(['submitted_at', 'username', 'wallet', 'booking', 'pod', 'rating',
+                     'wallet_setup', 'trust_escrow', 'comment', 'deposit_tx'])
+    for f in TesterFeedback.objects.select_related('user', 'booking__pod').order_by('created_at'):
+        writer.writerow([
+            f.created_at.isoformat(), f.user.get_username(), f.wallet_address, f.booking_id,
+            f.booking.pod.chain_pod_id if f.booking.pod else '', f.rating, f.wallet_setup,
+            '' if f.trust_escrow is None else ('yes' if f.trust_escrow else 'no'), f.comment,
+            f.booking.deposit_tx_hash or '',
+        ])
+    return response
