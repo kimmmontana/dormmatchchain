@@ -210,7 +210,7 @@ class Command(BaseCommand):
                             lambda: settlement.confirm_refund(booking, tx_hash))
 
     def _find_missed_pod_changes(self, events):
-        for pod in Pod.objects.filter(status__in=('Open', 'Full')):
+        for pod in settlement.live_pods().filter(status__in=('Open', 'Full')):
             user = self._pod_opener(pod)
             if user is None:
                 continue
@@ -227,11 +227,13 @@ class Command(BaseCommand):
 
     def _settled_hashes(self):
         """(function, hash, links) for every settlement Django has recorded."""
-        for b in BookingStatus.objects.filter(pod__isnull=False).exclude(deposit_tx_hash=None).select_related('pod'):
+        live = settings.STELLAR_ESCROW_CONTRACT_ID
+        for b in (BookingStatus.objects.filter(pod__contract_id=live).exclude(deposit_tx_hash=None)
+                  .select_related('pod')):
             yield 'deposit', b.deposit_tx_hash, {'booking': b, 'pod': b.pod, 'user': b.user_id, 'wallet': b.wallet_address}
             if b.refund_tx_hash:
                 yield 'refund', b.refund_tx_hash, {'booking': b, 'pod': b.pod, 'user': b.user_id, 'wallet': b.wallet_address}
-        for pod in Pod.objects.select_related('dorm'):
+        for pod in settlement.live_pods().select_related('dorm'):
             yield 'open_pod', pod.open_tx_hash, {'pod': pod, 'wallet': pod.operator_address}
             if pod.release_tx_hash:
                 yield 'release', pod.release_tx_hash, {'pod': pod, 'wallet': pod.operator_address}

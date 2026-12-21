@@ -50,7 +50,7 @@ def _escrow_context(dorm, user):
     pod = settlement.current_pod(dorm)
     if pod is None:
         # A released pod means the room is taken by its paid residents.
-        latest = dorm.pods.order_by('-chain_pod_id').first()
+        latest = settlement.live_pods().filter(dorm=dorm).order_by('-chain_pod_id').first()
         return {'pod': None, 'released_pod': latest if latest and latest.status == 'Released' else None}
     my_booking = (
         pod.bookings.filter(user_id=user, book_status__in=('Paid', 'Refunded', 'ForPayment'))

@@ -223,7 +223,9 @@ class Pod(models.Model):
     ]
 
     dorm = models.ForeignKey(DormAccommodation, on_delete=models.PROTECT, related_name='pods')
-    chain_pod_id = models.PositiveBigIntegerField(unique=True, help_text="The pod's ID in the DormEscrow contract.")
+    # Every deployment numbers its pods from 1, so a pod is unique per contract.
+    contract_id = models.CharField(max_length=56, blank=True, help_text='The DormEscrow contract this pod lives in.')
+    chain_pod_id = models.PositiveBigIntegerField(help_text="The pod's ID in its DormEscrow contract.")
     operator_address = models.CharField(max_length=56, help_text='Wallet that opened the pod and is paid on release.')
     capacity = models.PositiveSmallIntegerField()
     deposit_xlm = models.DecimalField(max_digits=20, decimal_places=7, help_text='Exact deposit per seat.')
@@ -238,6 +240,9 @@ class Pod(models.Model):
 
     class Meta:
         ordering = ['-chain_pod_id']
+        constraints = [
+            models.UniqueConstraint(fields=['contract_id', 'chain_pod_id'], name='pod_unique_per_contract'),
+        ]
 
     def __str__(self):
         return f"Pod #{self.chain_pod_id} · {self.dorm.dorm_name}"

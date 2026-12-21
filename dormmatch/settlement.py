@@ -218,9 +218,14 @@ def confirm_refund(booking, tx_hash):
 # ----------------------------------------------------------------------
 
 
+def live_pods():
+    """Pods in the configured DormEscrow contract (older deployments stay as history)."""
+    return Pod.objects.filter(contract_id=settings.STELLAR_ESCROW_CONTRACT_ID)
+
+
 def current_pod(dorm):
-    """The room's newest pod that is still Open or Full, or None."""
-    return dorm.pods.filter(status__in=('Open', 'Full')).order_by('-chain_pod_id').first()
+    """The room's newest pod in the live contract that is still Open or Full, or None."""
+    return live_pods().filter(dorm=dorm, status__in=('Open', 'Full')).order_by('-chain_pod_id').first()
 
 
 def room_can_open_pod(dorm):
@@ -248,6 +253,7 @@ def record_pod_opened(*, dorm, user, operator, tx_hash):
         with transaction.atomic():
             pod = Pod.objects.create(
                 dorm=dorm,
+                contract_id=settings.STELLAR_ESCROW_CONTRACT_ID,
                 chain_pod_id=opened.chain_pod_id,
                 operator_address=operator,
                 capacity=opened.capacity,

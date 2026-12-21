@@ -205,3 +205,18 @@ class MonitorEndpointTests(EscrowEndpointTestCase):
         response = self.get("s3cret-value")
         self.assertEqual(response.status_code, 409)
         self.assertGreater(response.json()["audit_problems"], 0)
+
+
+class RedeployTests(EscrowEndpointTestCase):
+    """After a redeploy, the new contract's pods start at #1 again."""
+
+    def test_same_pod_number_in_two_contracts(self):
+        from .tests import make_pod
+        old = make_pod(self.dorm, chain_pod_id=16, contract_id="C" + "O" * 55, open_tx_hash="e" * 64)
+        self.assertEqual(Pod.objects.filter(chain_pod_id=16).count(), 2)
+        self.assertEqual(settlement.current_pod(self.dorm), self.pod)
+        self.assertNotIn(old, settlement.live_pods())
+
+    def test_pods_of_an_old_contract_take_no_new_seats(self):
+        Pod.objects.filter(pk=self.pod.pk).update(contract_id="C" + "O" * 55)
+        self.assertEqual(self.hold().status_code, 404)

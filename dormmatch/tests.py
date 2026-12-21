@@ -387,8 +387,16 @@ class ResetListingsCommandTests(TestCase):
         booking = make_booking(user, old, status="Waitlisted")
         StellarTransaction.objects.create(action="book", transfer="escrow", amount_xlm=1, booking=booking,
                                           dorm=old, user=user)
+        from .models import ChainTransaction, TesterFeedback
+        pod = make_pod(old, chain_pod_id=3)
+        paid = BookingStatus.objects.create(user_id=user, dorm_id=old, pod=pod, amount=1, book_status="Paid",
+                                            reference_payment="ABCDEF", deposit_tx_hash="d" * 64)
+        ChainTransaction.objects.create(tx_hash="d" * 64, function="deposit", contract_id="C", pod=pod,
+                                        booking=paid, dorm=old, status="success")
+        TesterFeedback.objects.create(user=user, booking=paid, wallet_address="G", rating=5)
 
         self.run_reset("--yes")
+        self.assertFalse(Pod.objects.exists() or ChainTransaction.objects.exists() or TesterFeedback.objects.exists())
 
         dorms = list(DormAccommodation.objects.order_by("chain_dorm_id"))
         self.assertEqual([d.chain_dorm_id for d in dorms], [1, 2, 3, 4])
@@ -420,8 +428,10 @@ class BookingStatusBadgeTests(TestCase):
 
 
 def make_pod(dorm, chain_pod_id=1, deadline_in=timedelta(days=7), **kwargs):
+    from django.conf import settings
     return Pod.objects.create(
         dorm=dorm,
+        contract_id=kwargs.pop("contract_id", settings.STELLAR_ESCROW_CONTRACT_ID),
         chain_pod_id=chain_pod_id,
         operator_address=Keypair.random().public_key,
         capacity=kwargs.pop("capacity", dorm.resident_capacity),

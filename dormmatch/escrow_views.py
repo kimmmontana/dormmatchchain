@@ -82,7 +82,7 @@ def _staff_wallet(request):
 @escrow_required
 def hold_seat(request, pk):
     """Reserve a seat for 10 minutes and return what the browser needs to pay."""
-    pod = get_object_or_404(Pod.objects.select_related('dorm'), pk=pk)
+    pod = get_object_or_404(settlement.live_pods().select_related('dorm'), pk=pk)
     dorm = pod.dorm
     wallet = _bound_wallet(request.user)
     if not wallet:
@@ -162,7 +162,7 @@ def confirm_open_pod(request, pk):
 
 def _operator_pod(request, pk):
     operator = _staff_wallet(request)
-    pod = get_object_or_404(Pod.objects.select_related('dorm'), pk=pk)
+    pod = get_object_or_404(settlement.live_pods().select_related('dorm'), pk=pk)
     if pod.operator_address != operator:
         raise PermissionDenied
     return pod
