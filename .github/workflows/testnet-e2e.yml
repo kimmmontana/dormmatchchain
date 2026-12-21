@@ -1,0 +1,40 @@
+name: Testnet end-to-end
+
+# Runs the full DormEscrow lifecycle against the real Stellar testnet: funds
+# fresh wallets with Friendbot, deploys a new contract from the built WASM and
+# drives deposits, release, cancel and refunds through the Django endpoints.
+# Manual only: it takes several minutes and depends on testnet being up.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  testnet-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32v1-none
+      - name: Build the DormEscrow WASM
+        working-directory: blockchain
+        run: cargo build --target wasm32v1-none --release -p dorm-escrow
+      - run: pip install -r requirements.txt
+      - name: Run the testnet end-to-end suite
+        env:
+          STELLAR_E2E: "1"
+        run: |
+          set -o pipefail
+          python manage.py test dormmatch.test_testnet_e2e -v 2 2>&1 | tee testnet-e2e-output.txt
+      - name: Keep the output as evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: testnet-e2e-output
+          path: testnet-e2e-output.txt
