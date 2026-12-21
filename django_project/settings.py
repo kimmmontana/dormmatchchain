@@ -220,3 +220,6 @@ STELLAR_XLM_TOKEN_ID = os.environ.get(
     "STELLAR_XLM_TOKEN_ID", "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC"
 )
 STELLAR_HORIZON_URL = os.environ.get("STELLAR_HORIZON_URL", "https://horizon-testnet.stellar.org")
+# Shared secret for scheduled monitor runs (GET /escrow/monitor/run/ with
+# "Authorization: Bearer <CRON_SECRET>"). Vercel Cron sends it automatically.
+CRON_SECRET = os.environ.get("CRON_SECRET", "")

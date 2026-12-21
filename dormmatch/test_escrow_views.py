@@ -19,12 +19,17 @@ ESCROW_ID = "CAY6XZGIXJD4J7CFKYB4M5IHLFCUIKWWGF6I2IXLYCVPYWC7CNZE3XTN"
 H1, H2, H3 = "a" * 64, "b" * 64, "c" * 64
 
 
-def fake_call(tx_hash):
-    return SimpleNamespace(tx_hash=tx_hash, ledger=100, fee_xlm=Decimal("0.12"))
+def fake_call(tx_hash, function="deposit", events=None, source=None):
+    """A verified call as escrow.verify_* returns it (fee 0.12 XLM, ledger 100)."""
+    return escrow.FinalizedCall(
+        tx_hash=tx_hash, ledger=100, closed_at=datetime(2026, 12, 22, tzinfo=dt_timezone.utc),
+        source=source or Keypair.random().public_key, contract_id=ESCROW_ID, function=function, args=[],
+        fee_charged_stroops=1_200_000, events=events if events is not None else [],
+    )
 
 
-def deposited(tx_hash, seats_taken=1, capacity=2):
-    return escrow.Deposited(call=fake_call(tx_hash), seats_taken=seats_taken, capacity=capacity)
+def deposited(tx_hash, seats_taken=1, capacity=2, source=None):
+    return escrow.Deposited(call=fake_call(tx_hash, source=source), seats_taken=seats_taken, capacity=capacity)
 
 
 @override_settings(STELLAR_ESCROW_CONTRACT_ID=ESCROW_ID)
@@ -50,7 +55,7 @@ class EscrowEndpointTestCase(TestCase):
     def paid_booking(self, user=None, tx_hash=H1):
         user = user or self.student
         booking = settlement.create_hold(pod=self.pod, user=user, wallet=user.customer_profile.stellar_address)
-        with patch.object(escrow, "verify_deposit", return_value=deposited(tx_hash)):
+        with patch.object(escrow, "verify_deposit", return_value=deposited(tx_hash, source=booking.wallet_address)):
             return settlement.confirm_deposit(booking, tx_hash)
 
 

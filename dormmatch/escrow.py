@@ -45,6 +45,10 @@ class VerificationFailed(EscrowError):
     """The transaction is final but is not the expected call. Never retry."""
 
 
+class TransactionFailed(VerificationFailed):
+    """The transaction reached the ledger and failed there (fee charged, nothing moved)."""
+
+
 class ContractReadError(EscrowError):
     """A read-only contract call failed."""
 
@@ -225,7 +229,7 @@ def _from_rpc(tx_hash):
     if response.status == GetTransactionStatus.NOT_FOUND:
         return None
     if response.status == GetTransactionStatus.FAILED:
-        raise VerificationFailed("The transaction failed on-chain.")
+        raise TransactionFailed("The transaction failed on-chain.")
 
     source, contract_id, function, args = _decode_call(response.envelope_xdr)
     result = stellar_xdr.TransactionResult.from_xdr(response.result_xdr)
@@ -251,7 +255,7 @@ def _from_horizon(tx_hash):
     except Exception as exc:
         raise VerificationPending("Could not reach Horizon. Try again shortly.") from exc
     if not record.get("successful"):
-        raise VerificationFailed("The transaction failed on-chain.")
+        raise TransactionFailed("The transaction failed on-chain.")
 
     source, contract_id, function, args = _decode_call(record["envelope_xdr"])
     return FinalizedCall(

@@ -463,3 +463,66 @@ class StellarTransaction(models.Model):
         return f"{settings.STELLAR_EXPLORER_URL}/tx/{self.tx_hash}"
 
      
+
+class ChainTransaction(models.Model):
+    """Monitoring record for one DormEscrow transaction hash (phase 6).
+
+    Written the moment a hash is reported (status `pending`), then updated by
+    the endpoint that verifies it or by `monitor_escrow`. Holds the ledger
+    metadata the SOW asks to store: contract, hash, invoking wallet, token
+    contract, pod, ledger sequence, event summary and verification time.
+    Bookings and pods change only after a row here reaches `success`.
+    """
+
+    FUNCTION_CHOICES = [
+        ('open_pod', 'Open pod'),
+        ('deposit', 'Deposit'),
+        ('release', 'Release'),
+        ('cancel_pod', 'Cancel pod'),
+        ('refund', 'Refund'),
+    ]
+    STATUS_CHOICES = [
+        ('pending', 'Pending'),      # reported, not final or not visible yet
+        ('success', 'Success'),      # final, verified, applied to the booking or pod
+        ('failed', 'Failed'),        # final on-chain failure, or never reached the ledger
+        ('rejected', 'Rejected'),    # final, but not the call we expected
+    ]
+
+    tx_hash = models.CharField(max_length=64, unique=True)
+    function = models.CharField(max_length=10, choices=FUNCTION_CHOICES)
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default='pending', db_index=True)
+    contract_id = models.CharField(max_length=56)
+    invoking_wallet = models.CharField(max_length=56, blank=True, help_text='Source account that signed the call.')
+    token_contract = models.CharField(max_length=56, blank=True)
+    chain_pod_id = models.PositiveBigIntegerField(null=True, blank=True)
+    pod = models.ForeignKey(Pod, null=True, blank=True, on_delete=models.PROTECT, related_name='chain_transactions')
+    booking = models.ForeignKey(
+        BookingStatus, null=True, blank=True, on_delete=models.PROTECT, related_name='chain_transactions'
+    )
+    dorm = models.ForeignKey(
+        DormAccommodation, null=True, blank=True, on_delete=models.PROTECT, related_name='chain_transactions'
+    )
+    submitted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='chain_transactions'
+    )
+    ledger = models.PositiveIntegerField(null=True, blank=True)
+    ledger_closed_at = models.DateTimeField(null=True, blank=True)
+    fee_xlm = models.DecimalField(max_digits=20, decimal_places=7, null=True, blank=True)
+    events = models.JSONField(default=list, blank=True, help_text='Contract events decoded from the transaction.')
+    event_summary = models.CharField(max_length=255, blank=True)
+    verified_via = models.CharField(max_length=10, blank=True, help_text='rpc, or horizon for older transactions.')
+    error = models.CharField(max_length=255, blank=True)
+    first_seen_at = models.DateTimeField(auto_now_add=True)
+    last_checked_at = models.DateTimeField(null=True, blank=True)
+    checks = models.PositiveIntegerField(default=0)
+    verified_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-first_seen_at']
+
+    def __str__(self):
+        return f"{self.function} {self.tx_hash[:10]}… ({self.status})"
+
+    @property
+    def explorer_url(self):
+        return f"{settings.STELLAR_EXPLORER_URL}/tx/{self.tx_hash}"

@@ -229,3 +229,37 @@ def operator_pods(request):
         'operator_wallet': wallet,
         'deadlines': POD_DEADLINES,
     })
+
+
+# ----------------------------------------------------------------------
+# Scheduled monitoring
+# ----------------------------------------------------------------------
+
+
+def monitor_run(request):
+    """Run one monitor_escrow pass for a scheduler (Vercel Cron, GitHub Actions).
+
+    Requires `Authorization: Bearer <CRON_SECRET>`, which Vercel Cron sends by
+    itself when CRON_SECRET is set. Without the setting the endpoint does not exist.
+    """
+    import hmac
+    from io import StringIO
+
+    from django.http import Http404
+
+    from .management.commands.monitor_escrow import Command as MonitorCommand
+
+    secret = settings.CRON_SECRET
+    if not secret:
+        raise Http404
+    given = request.headers.get('Authorization', '')
+    if not hmac.compare_digest(given.encode(), f'Bearer {secret}'.encode()):
+        return JsonResponse({'error': 'Unauthorized.'}, status=401)
+    if not escrow.is_enabled():
+        return JsonResponse({'status': 'off'})
+
+    command = MonitorCommand(stdout=StringIO())
+    command.dry_run = False
+    summary = command.run_once(audit=True)
+    status = 200 if not summary.get('audit_problems') else 409
+    return JsonResponse({'status': 'ok' if status == 200 else 'audit_problems', **summary}, status=status)
