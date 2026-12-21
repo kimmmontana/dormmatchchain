@@ -1,9 +1,17 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "regions": ["syd1"],
+  "regions": [
+    "syd1"
+  ],
   "functions": {
     "django_project/wsgi.py": {
       "maxDuration": 90
     }
-  }
+  },
+  "crons": [
+    {
+      "path": "/escrow/monitor/run/",
+      "schedule": "0 0 * * *"
+    }
+  ]
 }

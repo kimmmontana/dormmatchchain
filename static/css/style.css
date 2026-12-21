@@ -222,3 +222,5 @@
 .escrow-receipt dd { word-break: break-all; }
 .escrow-contract-id { word-break: break-all; color: inherit; }
 .escrow-panel a { color: #9ecbff; }
+.tester-survey textarea { width: 100%; border: 1px solid #ced4da; border-radius: 0.375rem; padding: 0.5rem; }
+.tester-survey .rating-choice { font-weight: 600; }

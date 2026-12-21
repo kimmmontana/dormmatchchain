@@ -94,13 +94,28 @@ async function linkedWalletAddress() {
 
 // ---- The pipeline -------------------------------------------------------
 
+// An error the status line shows with a link (e.g. to Friendbot).
+function linkedError(message, link, linkText) {
+  const err = new Error(message);
+  err.link = link;
+  err.linkText = linkText;
+  return err;
+}
+
+// On testnet, an empty or low wallet gets a link to Friendbot's free test XLM.
+function fundingError(message, address) {
+  if (config.networkPassphrase !== "Test SDF Network ; September 2015") return new Error(message);
+  return linkedError(`${message} Get free test XLM, then try again:`,
+    `https://friendbot.stellar.org/?addr=${encodeURIComponent(address)}`, "Fund this wallet with Friendbot");
+}
+
 // 1. Enough XLM for `amountStroops` plus fees, above the account's reserve.
 async function checkBalance(address, amountStroops) {
   let account;
   try {
     account = await new Horizon.Server(config.horizonUrl).loadAccount(address);
   } catch (err) {
-    if (err instanceof NotFoundError || err?.response?.status === 404) throw new Error("This wallet isn't funded on the Stellar network yet.");
+    if (err instanceof NotFoundError || err?.response?.status === 404) throw fundingError("This wallet isn't funded on the Stellar network yet.", address);
     throw new Error("Couldn't check your balance. Try again.");
   }
   const native = account.balances.find((b) => b.asset_type === "native");
@@ -110,7 +125,7 @@ async function checkBalance(address, amountStroops) {
   const spendable = balance - selling - entries * BASE_RESERVE_STROOPS;
   const needed = amountStroops + FEE_BUFFER_STROOPS;
   if (spendable < needed) {
-    throw new Error(`Not enough XLM: you need about ${xlm(needed)} XLM (deposit plus network fees) and can spend ${xlm(spendable > 0n ? spendable : 0n)} XLM.`);
+    throw fundingError(`Not enough XLM: you need about ${xlm(needed)} XLM (deposit plus network fees) and can spend ${xlm(spendable > 0n ? spendable : 0n)} XLM.`, address);
   }
 }
 
@@ -242,7 +257,7 @@ const ACTIONS = {
 
 function statusLine(panel) {
   const el = panel.querySelector("[data-escrow-status]");
-  return (message, kind = "muted", link = null) => {
+  return (message, kind = "muted", link = null, linkText = "View on StellarExpert") => {
     el.className = `small mt-2 mb-0 text-${kind}`;
     el.textContent = message;
     if (link) {
@@ -250,7 +265,7 @@ function statusLine(panel) {
       a.href = link;
       a.target = "_blank";
       a.rel = "noopener";
-      a.textContent = " View on StellarExpert";
+      a.textContent = ` ${linkText}`;
       el.append(a);
     }
   };
@@ -268,7 +283,7 @@ function setup(button) {
       show("Done. Verified on the Stellar ledger.", "success", result.explorer_url);
       setTimeout(() => { window.location.href = result.redirect || window.location.href; }, 1800);
     } catch (err) {
-      show(errorText(err), "danger");
+      show(errorText(err), "danger", err?.link || null, err?.linkText);
       button.disabled = false;
     }
   });

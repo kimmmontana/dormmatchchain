@@ -1,0 +1,50 @@
+# DormEscrow testnet end-to-end run, 2026-12-21 18:58 UTC
+# Command: STELLAR_E2E=1 python manage.py test dormmatch.test_testnet_e2e -v 2
+
+Creating test database for alias 'default' ('file:memorydb_default?mode=memory&cache=shared')...
+Found 4 test(s).
+System check identified no issues (0 silenced).
+    funding 6 wallets with Friendbot…
+    uploading dorm_escrow.wasm (10707 bytes)…
+    deployed fresh DormEscrow CD7LSMCOQKQYR44PGXSTAHXFNYZ5N3ES76TRNLLZGC7XI65DZFFIDZG7
+    init with native XLM: c11d236dd6c030dd9a52f973acfaa1054c47a58cdf225ac8db235c35c8738595
+    open_pod #1 for room 1: verified (26538422fa…)
+    deposit by student1 into pod #1: Paid (32ea37c349…), pod Open
+    cancel_pod by the wrong wallet failed on-chain (38d36909c2…)
+    cancel of pod #1: Cancelled (3e5577688b…)
+    deposit refused by the contract: error #7
+    refund after cancel: Refunded (6446cdc253…)
+ok
+test_deadline_expiry_and_refund (dormmatch.test_testnet_e2e.TestnetLifecycleTests.test_deadline_expiry_and_refund) ...     open_pod #2 for room 1: verified (a5de0624f4…)
+    deposit by student0 into pod #2: Paid (b1af8e2a2c…), pod Open
+    refund refused by the contract: error #14
+    waiting for the pod's deadline to pass on the ledger…
+    deposit refused by the contract: error #8
+    refund by the wrong wallet failed on-chain (217feec993…)
+    refund after expiry: Refunded (17935636bd…)
+    refund refused by the contract: error #15
+ok
+test_full_pod_release_with_failure_paths (dormmatch.test_testnet_e2e.TestnetLifecycleTests.test_full_pod_release_with_failure_paths) ...     open_pod #3 for room 1: verified (1f70c1fdd1…)
+    deposit by student0 into pod #3: Paid (2c734768e5…), pod Open
+    deposit refused by the contract: error #9
+    deposit refused by the contract: error #10
+    deposit by student1 into pod #3: Paid (c12369dea6…), pod Open
+    deposit by student2 into pod #3: Paid (389c40b6e1…), pod Open
+    release refused by the contract: error #11
+    deposit by student3 into pod #3: Paid (e71fb9a0a6…), pod Full
+    release by the wrong wallet failed on-chain (ded912107d…)
+    release of pod #3: Released (5c378c6c31…)
+    refund refused by the contract: error #14
+    duplicate reconciliation and a reused hash changed nothing
+ok
+test_monitor_recovers_a_deposit_django_never_heard_about (dormmatch.test_testnet_e2e.TestnetLifecycleTests.test_monitor_recovers_a_deposit_django_never_heard_about) ...     open_pod #4 for room 1: verified (eb3784712c…)
+    deposit sent but never reported to Django (1c18470d21…)
+    monitor_escrow found and verified it; a second run changed nothing
+ok
+    contract used: https://stellar.expert/explorer/testnet/contract/CD7LSMCOQKQYR44PGXSTAHXFNYZ5N3ES76TRNLLZGC7XI65DZFFIDZG7
+
+----------------------------------------------------------------------
+Ran 4 tests in 221.884s
+
+OK
+Destroying test database for alias 'default' ('file:memorydb_default?mode=memory&cache=shared')...

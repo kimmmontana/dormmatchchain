@@ -223,7 +223,9 @@ class Pod(models.Model):
     ]
 
     dorm = models.ForeignKey(DormAccommodation, on_delete=models.PROTECT, related_name='pods')
-    chain_pod_id = models.PositiveBigIntegerField(unique=True, help_text="The pod's ID in the DormEscrow contract.")
+    # Every deployment numbers its pods from 1, so a pod is unique per contract.
+    contract_id = models.CharField(max_length=56, blank=True, help_text='The DormEscrow contract this pod lives in.')
+    chain_pod_id = models.PositiveBigIntegerField(help_text="The pod's ID in its DormEscrow contract.")
     operator_address = models.CharField(max_length=56, help_text='Wallet that opened the pod and is paid on release.')
     capacity = models.PositiveSmallIntegerField()
     deposit_xlm = models.DecimalField(max_digits=20, decimal_places=7, help_text='Exact deposit per seat.')
@@ -238,6 +240,9 @@ class Pod(models.Model):
 
     class Meta:
         ordering = ['-chain_pod_id']
+        constraints = [
+            models.UniqueConstraint(fields=['contract_id', 'chain_pod_id'], name='pod_unique_per_contract'),
+        ]
 
     def __str__(self):
         return f"Pod #{self.chain_pod_id} · {self.dorm.dorm_name}"
@@ -463,3 +468,93 @@ class StellarTransaction(models.Model):
         return f"{settings.STELLAR_EXPLORER_URL}/tx/{self.tx_hash}"
 
      
+
+class ChainTransaction(models.Model):
+    """Monitoring record for one DormEscrow transaction hash (phase 6).
+
+    Written the moment a hash is reported (status `pending`), then updated by
+    the endpoint that verifies it or by `monitor_escrow`. Holds the ledger
+    metadata the SOW asks to store: contract, hash, invoking wallet, token
+    contract, pod, ledger sequence, event summary and verification time.
+    Bookings and pods change only after a row here reaches `success`.
+    """
+
+    FUNCTION_CHOICES = [
+        ('open_pod', 'Open pod'),
+        ('deposit', 'Deposit'),
+        ('release', 'Release'),
+        ('cancel_pod', 'Cancel pod'),
+        ('refund', 'Refund'),
+    ]
+    STATUS_CHOICES = [
+        ('pending', 'Pending'),      # reported, not final or not visible yet
+        ('success', 'Success'),      # final, verified, applied to the booking or pod
+        ('failed', 'Failed'),        # final on-chain failure, or never reached the ledger
+        ('rejected', 'Rejected'),    # final, but not the call we expected
+    ]
+
+    tx_hash = models.CharField(max_length=64, unique=True)
+    function = models.CharField(max_length=10, choices=FUNCTION_CHOICES)
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default='pending', db_index=True)
+    contract_id = models.CharField(max_length=56)
+    invoking_wallet = models.CharField(max_length=56, blank=True, help_text='Source account that signed the call.')
+    token_contract = models.CharField(max_length=56, blank=True)
+    chain_pod_id = models.PositiveBigIntegerField(null=True, blank=True)
+    pod = models.ForeignKey(Pod, null=True, blank=True, on_delete=models.PROTECT, related_name='chain_transactions')
+    booking = models.ForeignKey(
+        BookingStatus, null=True, blank=True, on_delete=models.PROTECT, related_name='chain_transactions'
+    )
+    dorm = models.ForeignKey(
+        DormAccommodation, null=True, blank=True, on_delete=models.PROTECT, related_name='chain_transactions'
+    )
+    submitted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='chain_transactions'
+    )
+    ledger = models.PositiveIntegerField(null=True, blank=True)
+    ledger_closed_at = models.DateTimeField(null=True, blank=True)
+    fee_xlm = models.DecimalField(max_digits=20, decimal_places=7, null=True, blank=True)
+    events = models.JSONField(default=list, blank=True, help_text='Contract events decoded from the transaction.')
+    event_summary = models.CharField(max_length=255, blank=True)
+    verified_via = models.CharField(max_length=10, blank=True, help_text='rpc, or horizon for older transactions.')
+    error = models.CharField(max_length=255, blank=True)
+    first_seen_at = models.DateTimeField(auto_now_add=True)
+    last_checked_at = models.DateTimeField(null=True, blank=True)
+    checks = models.PositiveIntegerField(default=0)
+    verified_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-first_seen_at']
+
+    def __str__(self):
+        return f"{self.function} {self.tx_hash[:10]}… ({self.status})"
+
+    @property
+    def explorer_url(self):
+        return f"{settings.STELLAR_EXPLORER_URL}/tx/{self.tx_hash}"
+
+
+class TesterFeedback(models.Model):
+    """Post-test survey (phase 6): one response per tester, tied to the booking
+    they paid on testnet. Feeds the SOW target of 20 responses averaging 4.0+."""
+
+    RATING_CHOICES = [(n, str(n)) for n in range(1, 6)]
+    WALLET_SETUP_CHOICES = [('easy', 'Easy'), ('ok', 'Okay'), ('hard', 'Hard')]
+
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='tester_feedback')
+    booking = models.ForeignKey(BookingStatus, on_delete=models.PROTECT, related_name='feedback')
+    wallet_address = models.CharField(max_length=56)
+    rating = models.PositiveSmallIntegerField(
+        choices=RATING_CHOICES, help_text='How was booking and paying your deposit? 1 (poor) to 5 (great).'
+    )
+    wallet_setup = models.CharField(max_length=4, choices=WALLET_SETUP_CHOICES, blank=True)
+    trust_escrow = models.BooleanField(
+        null=True, blank=True, help_text='Would you trust this escrow with a real dorm deposit?'
+    )
+    comment = models.TextField(blank=True, max_length=2000)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"{self.user} rated {self.rating}/5"

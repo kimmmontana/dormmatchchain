@@ -1,0 +1,37 @@
+{# Post-test survey (phase 6). Shown on My Bookings after the tester's first verified deposit, until answered. Expects `survey_booking`, `survey_done`, `survey_form`. #}
+{% if survey_booking and not survey_done %}
+<div class="card shadow-sm mb-4 border-0 tester-survey">
+  <div class="card-body">
+    <h2 class="h5 fw-bold mb-1">How did it go? 30 seconds, 4 questions</h2>
+    <p class="small text-muted mb-3">You just paid a deposit through DormEscrow on Stellar testnet. Your answers shape the real launch.</p>
+    <form method="post" action="{% url 'tester_feedback' %}">
+      {% csrf_token %}
+      <fieldset class="mb-3">
+        <legend class="form-label fw-semibold fs-6 mb-1">1. How was booking and paying your deposit? <span class="text-danger">*</span></legend>
+        <div class="d-flex gap-3 flex-wrap align-items-center">
+          <span class="small text-muted">Poor</span>
+          {% for choice in survey_form.rating %}<label class="form-check-label rating-choice">{{ choice.tag }} {{ choice.choice_label }}</label>{% endfor %}
+          <span class="small text-muted">Great</span>
+        </div>
+      </fieldset>
+      <fieldset class="mb-3">
+        <legend class="form-label fw-semibold fs-6 mb-1">2. Setting up your Stellar wallet was…</legend>
+        <div class="d-flex gap-3 flex-wrap">
+          {% for choice in survey_form.wallet_setup %}{% if choice.data.value %}<label class="form-check-label">{{ choice.tag }} {{ choice.choice_label }}</label>{% endif %}{% endfor %}
+        </div>
+      </fieldset>
+      <fieldset class="mb-3">
+        <legend class="form-label fw-semibold fs-6 mb-1">3. Would you trust this escrow with a real dorm deposit?</legend>
+        <div class="d-flex gap-3">
+          {% for choice in survey_form.trust_escrow %}<label class="form-check-label">{{ choice.tag }} {{ choice.choice_label }}</label>{% endfor %}
+        </div>
+      </fieldset>
+      <div class="mb-3">
+        <label for="{{ survey_form.comment.id_for_label }}" class="form-label fw-semibold fs-6">4. What should we improve? <span class="text-muted fw-normal">(optional)</span></label>
+        {{ survey_form.comment }}
+      </div>
+      <button type="submit" class="btn btn-primary">Send feedback</button>
+    </form>
+  </div>
+</div>
+{% endif %}

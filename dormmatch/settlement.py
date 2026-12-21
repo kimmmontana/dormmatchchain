@@ -1,8 +1,9 @@
 """Turning verified DormEscrow transactions into database changes (phase 5).
 
-Used by the escrow endpoints and by `reconcile_escrow`. Every function:
+Used by the escrow endpoints and by `monitor_escrow`. Every function:
 
-* verifies the transaction on Stellar first (dormmatch/escrow.py), and
+* records the hash for monitoring before anything else (dormmatch/monitor.py),
+* verifies the transaction on Stellar (dormmatch/escrow.py), and
 * is idempotent: the transaction hash is a unique column, so reporting the
   same hash twice changes nothing, and one hash can never settle two things.
 
@@ -16,7 +17,7 @@ from django.db import IntegrityError, transaction
 from django.utils.crypto import get_random_string
 from django.utils.timezone import now
 
-from . import escrow
+from . import escrow, monitor
 from .models import BookingStatus, Pod, StellarTransaction
 
 HOLD_MINUTES = 10
@@ -34,6 +35,28 @@ def _ledger_row(call, *, action, transfer, amount_xlm, dorm, user, pod, booking=
         fee_xlm=call.fee_xlm, ledger=call.ledger, result='success',
         booking=booking, dorm=dorm, pod=pod, user=user,
     )
+
+
+def _verified(function, tx_hash, verify, *, user=None, pod=None, booking=None, dorm=None, wallet=''):
+    """Track the hash, run `verify`, and record a pending or failed outcome.
+
+    Returns (monitoring row, verify's result). On success the caller marks the
+    row inside its own database transaction, together with the settlement.
+    """
+    if not escrow.is_tx_hash(tx_hash):
+        raise escrow.VerificationFailed('That is not a valid transaction hash.')
+    row = monitor.track(function, tx_hash, user=user, pod=pod, booking=booking, dorm=dorm, wallet=wallet)
+    if row is None:
+        raise SettlementError('That transaction was already submitted for something else.')
+    try:
+        result = verify()
+    except escrow.VerificationPending as exc:
+        monitor.mark_checked(row, str(exc))
+        raise
+    except escrow.VerificationFailed as exc:
+        monitor.mark_failed(row, exc)
+        raise
+    return row, result
 
 
 def _hash_already_used(tx_hash):
@@ -117,12 +140,17 @@ def confirm_deposit(booking, tx_hash):
     if _hash_already_used(tx_hash):
         raise SettlementError('That transaction was already used for another payment.')
 
-    BookingStatus.objects.filter(pk=booking.pk, deposit_tx_hash__isnull=True).update(submitted_tx_hash=tx_hash)
-    result = escrow.verify_deposit(
-        tx_hash,
-        student=booking.wallet_address,
-        chain_pod_id=booking.pod.chain_pod_id,
-        amount_stroops=escrow.to_stroops(booking.amount_xlm),
+    if escrow.is_tx_hash(tx_hash):
+        BookingStatus.objects.filter(pk=booking.pk, deposit_tx_hash__isnull=True).update(submitted_tx_hash=tx_hash)
+    row, result = _verified(
+        'deposit', tx_hash,
+        lambda: escrow.verify_deposit(
+            tx_hash,
+            student=booking.wallet_address,
+            chain_pod_id=booking.pod.chain_pod_id,
+            amount_stroops=escrow.to_stroops(booking.amount_xlm),
+        ),
+        user=booking.user_id, pod=booking.pod, booking=booking, wallet=booking.wallet_address,
     )
     try:
         with transaction.atomic():
@@ -142,6 +170,7 @@ def confirm_deposit(booking, tx_hash):
                 pod.status = 'Full'
             _ledger_row(result.call, action='deposit', transfer='escrow', amount_xlm=booking.amount_xlm,
                         dorm=booking.dorm_id, user=booking.user_id, pod=pod, booking=booking)
+            monitor.mark_success(row, result.call)
     except IntegrityError as exc:
         raise SettlementError('That transaction was already used for another payment.') from exc
     return booking
@@ -158,11 +187,15 @@ def confirm_refund(booking, tx_hash):
     if _hash_already_used(tx_hash):
         raise SettlementError('That transaction was already used.')
 
-    call = escrow.verify_refund(
-        tx_hash,
-        student=booking.wallet_address,
-        chain_pod_id=booking.pod.chain_pod_id,
-        amount_stroops=escrow.to_stroops(booking.amount_xlm),
+    row, call = _verified(
+        'refund', tx_hash,
+        lambda: escrow.verify_refund(
+            tx_hash,
+            student=booking.wallet_address,
+            chain_pod_id=booking.pod.chain_pod_id,
+            amount_stroops=escrow.to_stroops(booking.amount_xlm),
+        ),
+        user=booking.user_id, pod=booking.pod, booking=booking, wallet=booking.wallet_address,
     )
     try:
         with transaction.atomic():
@@ -174,6 +207,7 @@ def confirm_refund(booking, tx_hash):
             booking.save()
             _ledger_row(call, action='refund', transfer='refund', amount_xlm=booking.amount_xlm,
                         dorm=booking.dorm_id, user=booking.user_id, pod=booking.pod, booking=booking)
+            monitor.mark_success(row, call)
     except IntegrityError as exc:
         raise SettlementError('That transaction was already used.') from exc
     return booking
@@ -184,9 +218,14 @@ def confirm_refund(booking, tx_hash):
 # ----------------------------------------------------------------------
 
 
+def live_pods():
+    """Pods in the configured DormEscrow contract (older deployments stay as history)."""
+    return Pod.objects.filter(contract_id=settings.STELLAR_ESCROW_CONTRACT_ID)
+
+
 def current_pod(dorm):
-    """The room's newest pod that is still Open or Full, or None."""
-    return dorm.pods.filter(status__in=('Open', 'Full')).order_by('-chain_pod_id').first()
+    """The room's newest pod in the live contract that is still Open or Full, or None."""
+    return live_pods().filter(dorm=dorm, status__in=('Open', 'Full')).order_by('-chain_pod_id').first()
 
 
 def room_can_open_pod(dorm):
@@ -205,11 +244,16 @@ def record_pod_opened(*, dorm, user, operator, tx_hash):
     if _hash_already_used(tx_hash):
         raise SettlementError('That transaction was already used.')
 
-    opened = escrow.verify_open_pod(tx_hash, operator=operator, room_id=dorm.pk)
+    row, opened = _verified(
+        'open_pod', tx_hash,
+        lambda: escrow.verify_open_pod(tx_hash, operator=operator, room_id=dorm.pk),
+        user=user, dorm=dorm, wallet=operator,
+    )
     try:
         with transaction.atomic():
             pod = Pod.objects.create(
                 dorm=dorm,
+                contract_id=settings.STELLAR_ESCROW_CONTRACT_ID,
                 chain_pod_id=opened.chain_pod_id,
                 operator_address=operator,
                 capacity=opened.capacity,
@@ -219,6 +263,7 @@ def record_pod_opened(*, dorm, user, operator, tx_hash):
             )
             _ledger_row(opened.call, action='open_pod', transfer='none', amount_xlm=0,
                         dorm=dorm, user=user, pod=pod)
+            monitor.mark_success(row, opened.call, pod=pod)
     except IntegrityError as exc:
         raise SettlementError('That pod is already recorded.') from exc
     return pod
@@ -233,7 +278,11 @@ def confirm_release(pod, *, user, tx_hash):
     if _hash_already_used(tx_hash):
         raise SettlementError('That transaction was already used.')
 
-    call = escrow.verify_release(tx_hash, operator=pod.operator_address, chain_pod_id=pod.chain_pod_id)
+    row, call = _verified(
+        'release', tx_hash,
+        lambda: escrow.verify_release(tx_hash, operator=pod.operator_address, chain_pod_id=pod.chain_pod_id),
+        user=user, pod=pod, wallet=pod.operator_address,
+    )
     try:
         with transaction.atomic():
             pod = Pod.objects.select_for_update().get(pk=pod.pk)
@@ -245,6 +294,7 @@ def confirm_release(pod, *, user, tx_hash):
             for booking in pod.bookings.filter(book_status='Paid').order_by('pk'):
                 _ledger_row(call, action='release', transfer='release', amount_xlm=booking.amount_xlm,
                             dorm=pod.dorm, user=user, pod=pod, booking=booking)
+            monitor.mark_success(row, call)
     except IntegrityError as exc:
         raise SettlementError('That transaction was already used.') from exc
     return pod
@@ -259,7 +309,11 @@ def confirm_cancel(pod, *, user, tx_hash):
     if _hash_already_used(tx_hash):
         raise SettlementError('That transaction was already used.')
 
-    call = escrow.verify_cancel(tx_hash, operator=pod.operator_address, chain_pod_id=pod.chain_pod_id)
+    row, call = _verified(
+        'cancel_pod', tx_hash,
+        lambda: escrow.verify_cancel(tx_hash, operator=pod.operator_address, chain_pod_id=pod.chain_pod_id),
+        user=user, pod=pod, wallet=pod.operator_address,
+    )
     try:
         with transaction.atomic():
             pod = Pod.objects.select_for_update().get(pk=pod.pk)
@@ -272,6 +326,7 @@ def confirm_cancel(pod, *, user, tx_hash):
             pod.bookings.filter(book_status='ForPayment', submitted_tx_hash='').update(book_status='Expired')
             _ledger_row(call, action='cancel_pod', transfer='none', amount_xlm=0,
                         dorm=pod.dorm, user=user, pod=pod)
+            monitor.mark_success(row, call)
     except IntegrityError as exc:
         raise SettlementError('That transaction was already used.') from exc
     return pod

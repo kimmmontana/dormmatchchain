@@ -19,5 +19,9 @@ urlpatterns = [
     path('escrow/pods/<int:pk>/release/', escrow_views.confirm_release, name='escrow_release'),
     path('escrow/pods/<int:pk>/cancel/', escrow_views.confirm_cancel, name='escrow_cancel'),
     path('operator/pods/', escrow_views.operator_pods, name='operator_pods'),
+    path('escrow/monitor/run/', escrow_views.monitor_run, name='escrow_monitor_run'),
+    path('feedback/', escrow_views.submit_feedback, name='tester_feedback'),
+    path('operator/progress/', escrow_views.operator_progress, name='operator_progress'),
+    path('operator/feedback.csv', escrow_views.feedback_csv, name='feedback_csv'),
 ]
 

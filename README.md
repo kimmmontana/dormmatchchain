@@ -23,10 +23,19 @@ with optional on-chain payment escrow on the **Stellar** network.
 
 Finding student housing and compatible roommates is often slow and uncertain. **DormMatch** puts it in one place:
 
-- Students browse **solo rooms** and book them directly, or join the **waitlist for a shared room**.
-- When a shared room's waitlist reaches capacity, every resident on it is **approved automatically**.
-- Students pay **straight from a Stellar wallet** (XLM on testnet). The smart contract approves bookings automatically; **administrators** manage listings, owners and moderation from a dashboard.
-- Wallet payments go into a **Stellar Soroban smart contract** that holds them in escrow, so students are refunded automatically if a booking is declined.
+- Students browse **solo and shared rooms** with live prices and seat counts.
+- They pay a room deposit **straight from their own Stellar wallet** (XLM on testnet) into **DormEscrow**, a Soroban smart contract.
+- The operator is paid only when every seat in the room is paid. If the deadline passes or the operator cancels, each student **refunds their own deposit**.
+- A booking turns Paid only after the server **verifies the transaction on the ledger**, and every deposit, release and refund comes with a receipt anyone can check on StellarExpert.
+
+## Documentation
+
+| Guide | For |
+| --- | --- |
+| [Technical guide](docs/guide.md) | Setup, environment, contract build and deploy, migrations, tests, monitoring, reset and redeploy |
+| [How to Check a Dorm Match Deposit on Stellar](docs/check-a-deposit.md) | Anyone verifying a deposit, release or refund on the public ledger |
+| [Tester guide](docs/tester-guide.md) | Testers: Freighter, testnet XLM, booking, paying and the survey |
+| [Data model](docs/data-model.md) | Design decisions and the phase plan |
 
 ## Screenshots
 
@@ -46,6 +55,7 @@ Finding student housing and compatible roommates is often slow and uncertain. **
 ## Table of Contents
 
 - [Overview](#overview)
+- [Documentation](#documentation)
 - [Screenshots](#screenshots)
 - [Features](#features)
 - [Tech Stack](#tech-stack)

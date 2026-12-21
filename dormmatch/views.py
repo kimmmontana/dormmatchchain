@@ -50,7 +50,7 @@ def _escrow_context(dorm, user):
     pod = settlement.current_pod(dorm)
     if pod is None:
         # A released pod means the room is taken by its paid residents.
-        latest = dorm.pods.order_by('-chain_pod_id').first()
+        latest = settlement.live_pods().filter(dorm=dorm).order_by('-chain_pod_id').first()
         return {'pod': None, 'released_pod': latest if latest and latest.status == 'Released' else None}
     my_booking = (
         pod.bookings.filter(user_id=user, book_status__in=('Paid', 'Refunded', 'ForPayment'))
@@ -106,6 +106,16 @@ class BookingStatusListView(LoginRequiredMixin, ListView):
             .order_by('-pk')
         )
 
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        from .escrow_views import FeedbackForm
+        from .models import TesterFeedback
+        user = self.request.user
+        context['survey_booking'] = survey_booking(user)
+        context['survey_done'] = TesterFeedback.objects.filter(user=user).exists()
+        context['survey_form'] = FeedbackForm()
+        return context
+
 
 
 class AboutusPageView(TemplateView):
@@ -114,6 +124,14 @@ class AboutusPageView(TemplateView):
 
 class SuccessPageView(TemplateView):
     template_name = 'success.html'
+
+
+def survey_booking(user):
+    """The tester's latest verified escrow booking, or None. The survey opens after a verified deposit."""
+    return (
+        BookingStatus.objects.filter(user_id=user, pod__isnull=False, book_status__in=('Paid', 'Refunded'))
+        .exclude(deposit_tx_hash=None).order_by('-pk').first()
+    )
 
 
 def _gender(user):

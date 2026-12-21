@@ -2,13 +2,15 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db import connection, transaction
 
-from dormmatch.models import BookingStatus, DormAccommodation, DormitoryImage, LandOwner, StellarTransaction
+from dormmatch.models import (BookingStatus, ChainTransaction, DormAccommodation, DormitoryImage, LandOwner, Pod,
+                              StellarTransaction, TesterFeedback)
 from dormmatch.sample_listings import create_listings
 
 
 class Command(BaseCommand):
     help = (
-        "Fresh start: delete ALL dorms, owners, photos, bookings and ledger rows, then create the "
+        "Fresh start: delete ALL dorms, owners, photos, bookings, pods, survey answers, monitoring and "
+        "ledger rows, then create the "
         "sample Philippine listings. User accounts are kept. Pair it with a freshly deployed contract "
         "whose dorms are listed in the same order (see dormmatch/sample_listings.py)."
     )
@@ -18,8 +20,11 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         counts = {
+            "monitoring rows": ChainTransaction.objects.count(),
+            "survey answers": TesterFeedback.objects.count(),
             "ledger rows": StellarTransaction.objects.count(),
             "bookings": BookingStatus.objects.count(),
+            "pods": Pod.objects.count(),
             "dorm photos": DormitoryImage.objects.count(),
             "dorms": DormAccommodation.objects.count(),
             "owners": LandOwner.objects.count(),
@@ -37,9 +42,12 @@ class Command(BaseCommand):
             raise CommandError("Nothing deleted. Run again with --yes to confirm.")
 
         with transaction.atomic():
-            # Ledger rows PROTECT their bookings and dorms, so they go first.
+            # Monitoring, survey and ledger rows PROTECT bookings, pods and dorms, so they go first.
+            ChainTransaction.objects.all().delete()
+            TesterFeedback.objects.all().delete()
             StellarTransaction.objects.all().delete()
             BookingStatus.objects.all().delete()
+            Pod.objects.all().delete()
             DormitoryImage.objects.all().delete()
             DormAccommodation.objects.all().delete()
             LandOwner.objects.all().delete()

@@ -2,7 +2,8 @@ from django.contrib import admin, messages
 from django.utils import timezone
 from django.utils.html import format_html
 
-from .models import BookingStatus, DormAccommodation, DormitoryImage, LandOwner, Pod, StellarTransaction
+from .models import (BookingStatus, ChainTransaction, DormAccommodation, DormitoryImage, LandOwner, Pod,
+                     StellarTransaction, TesterFeedback)
 from . import escrow
 
 '''
@@ -96,6 +97,40 @@ class PodAdmin(admin.ModelAdmin):
         return explorer_link(pod.open_tx_hash)
 
 
+class ChainTransactionAdmin(admin.ModelAdmin):
+    """Read-only monitoring log: one row per DormEscrow transaction hash Django has seen."""
+    list_display = ('first_seen_at', 'function', 'status', 'chain_pod_id', 'wallet', 'ledger', 'fee_xlm',
+                    'event_summary', 'verified_at', 'tx_link')
+    list_filter = ('status', 'function', 'verified_via')
+    search_fields = ('tx_hash', 'invoking_wallet', 'event_summary')
+    list_select_related = ('pod', 'booking')
+    readonly_fields = [f.name for f in ChainTransaction._meta.fields] + ['tx_link']
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    @admin.display(description="Wallet")
+    def wallet(self, row):
+        return f"{row.invoking_wallet[:6]}…{row.invoking_wallet[-4:]}" if row.invoking_wallet else "—"
+
+    @admin.display(description="Transaction")
+    def tx_link(self, row):
+        return explorer_link(row.tx_hash)
+
+
+class TesterFeedbackAdmin(admin.ModelAdmin):
+    list_display = ('created_at', 'user', 'rating', 'wallet_setup', 'trust_escrow', 'booking', 'comment')
+    list_filter = ('rating', 'wallet_setup', 'trust_escrow')
+    search_fields = ('user__username', 'wallet_address', 'comment')
+    readonly_fields = ('user', 'booking', 'wallet_address', 'created_at')
+
+
 class LandOwnerAdmin(admin.ModelAdmin):
     list_display = ('display_name', 'owner_type', 'contact_number', 'is_verified', 'is_active', 'dorm_count')
     list_filter = ('owner_type', 'is_verified', 'is_active')
@@ -140,5 +175,7 @@ admin.site.register(DormAccommodation, DormAccommodationAdmin)
 #admin.site.register(UserProfile, UserProfileAdmin)
 admin.site.register(BookingStatus, BookingStatusAdmin)
 admin.site.register(Pod, PodAdmin)
+admin.site.register(ChainTransaction, ChainTransactionAdmin)
+admin.site.register(TesterFeedback, TesterFeedbackAdmin)
 admin.site.register(LandOwner, LandOwnerAdmin)
 admin.site.register(StellarTransaction, StellarTransactionAdmin)
