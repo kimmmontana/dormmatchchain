@@ -113,3 +113,47 @@ class ProgressTests(EscrowEndpointTestCase):
         self.assertIn("rating", body.splitlines()[0])
         self.assertIn('"Great, a, b"', body)
         self.assertIn(self.wallet, body)
+
+
+class TransactionExportTests(EscrowEndpointTestCase):
+    def rows(self):
+        import csv
+        return list(csv.DictReader(self.client.get(reverse("transactions_csv")).content.decode("utf-8-sig").splitlines()))
+
+    def staff(self):
+        boss = make_user("boss")
+        boss.is_staff = True
+        boss.save()
+        self.client.force_login(boss)
+
+    def test_students_and_visitors_cannot_download_it(self):
+        self.assertEqual(self.client.get(reverse("transactions_csv")).status_code, 403)
+        self.client.logout()
+        self.assertEqual(self.client.get(reverse("transactions_csv")).status_code, 302)
+
+    def test_lists_only_verified_transactions_grouped_by_pod(self):
+        def tx(char, pod, ledger, status="success"):
+            ChainTransaction.objects.create(tx_hash=char * 64, function="deposit", status=status, contract_id="C1",
+                                            chain_pod_id=pod, ledger=ledger, invoking_wallet=self.wallet)
+        tx("a", 2, 10), tx("b", 1, 30), tx("c", 1, 20), tx("d", 1, 5, "pending"), tx("e", 1, 6, "rejected")
+        self.staff()
+        rows = self.rows()
+        self.assertEqual([r["tx_hash"][0] for r in rows], ["c", "b", "a"])
+        self.assertEqual([r["pod"] for r in rows], ["1", "1", "2"])
+        self.assertTrue(rows[0]["explorer_url"].endswith("/tx/" + "c" * 64))
+        self.assertIn("3 transactions", self.client.get(reverse("operator_progress")).content.decode())
+
+    def test_says_who_made_it_without_naming_them(self):
+        booking = self.paid_booking()
+        ChainTransaction.objects.update(submitted_by=booking.user_id)
+        self.staff()
+        page = self.client.get(reverse("transactions_csv")).content.decode()
+        self.assertEqual({r["made_by"] for r in self.rows()}, {"student"})
+        self.assertNotIn(booking.user_id.get_username(), page)
+
+    def test_survey_text_cannot_run_as_a_spreadsheet_formula(self):
+        self.paid_booking()
+        self.client.post(reverse("tester_feedback"), {"rating": 5, "wallet_setup": "easy", "trust_escrow": "True",
+                                                      "comment": "=HYPERLINK(1)"})
+        self.staff()
+        self.assertIn("'=HYPERLINK(1)", self.client.get(reverse("feedback_csv")).content.decode())

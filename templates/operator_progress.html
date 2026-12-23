@@ -32,6 +32,14 @@
       </div>
     </div>
 
+    <div class="d-flex justify-content-between align-items-center gap-3 mb-5">
+      <div>
+        <h2 class="h4 fw-bold mb-1">Verified transactions</h2>
+        <p class="text-muted mb-0">{{ verified_count }} transaction{{ verified_count|pluralize }}, grouped by pod, with explorer links. Wallet addresses only, no names.</p>
+      </div>
+      <a class="btn btn-sm btn-outline-primary flex-shrink-0" href="{% url 'transactions_csv' %}">Download CSV</a>
+    </div>
+
     <div class="d-flex justify-content-between align-items-center mb-2">
       <h2 class="h4 fw-bold mb-0">Survey responses</h2>
       <a class="btn btn-sm btn-outline-primary" href="{% url 'feedback_csv' %}">Download CSV</a>

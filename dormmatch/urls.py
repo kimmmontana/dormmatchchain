@@ -22,6 +22,7 @@ urlpatterns = [
     path('escrow/monitor/run/', escrow_views.monitor_run, name='escrow_monitor_run'),
     path('feedback/', escrow_views.submit_feedback, name='tester_feedback'),
     path('operator/progress/', escrow_views.operator_progress, name='operator_progress'),
+    path('operator/transactions.csv', escrow_views.transactions_csv, name='transactions_csv'),
     path('operator/feedback.csv', escrow_views.feedback_csv, name='feedback_csv'),
 ]
 

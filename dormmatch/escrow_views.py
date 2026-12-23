@@ -22,7 +22,7 @@ from django.urls import reverse
 from django.views.decorators.http import require_POST
 
 from . import escrow, settlement
-from .models import BookingStatus, DormAccommodation, Pod, TesterFeedback
+from .models import BookingStatus, ChainTransaction, DormAccommodation, Pod, TesterFeedback
 from .views import _bound_wallet, _gender, _read_json, survey_booking
 
 logger = logging.getLogger(__name__)
@@ -239,7 +239,7 @@ def operator_pods(request):
 
 
 def monitor_run(request):
-    """Run one monitor_escrow pass for a scheduler (Vercel Cron, GitHub Actions).
+    """Run one monitor_escrow pass for a scheduler (Supabase Cron, Vercel Cron).
 
     Requires `Authorization: Bearer <CRON_SECRET>`, which Vercel Cron sends by
     itself when CRON_SECRET is set. Without the setting the endpoint does not exist.
@@ -328,28 +328,59 @@ def operator_progress(request):
     return render(request, 'operator_progress.html', {
         'metrics': rows,
         'met': sum(r['met'] for r in rows),
+        'verified_count': ChainTransaction.objects.filter(status='success').count(),
         'feedback': TesterFeedback.objects.select_related('user', 'booking__dorm_id')[:50],
     })
+
+
+def _csv(filename, header, rows):
+    """A CSV download. Text that a spreadsheet would run as a formula is quoted."""
+    import csv
+
+    from django.http import HttpResponse
+
+    def safe(value):
+        return f"'{value}" if isinstance(value, str) and value[:1] in ('=', '+', '-', '@', '\t', '\r') else value
+
+    response = HttpResponse(content_type='text/csv')
+    response.write('\ufeff')  # tells Excel the file is UTF-8
+    response['Content-Disposition'] = f'attachment; filename="{filename}"'
+    writer = csv.writer(response)
+    writer.writerow(header)
+    writer.writerows([safe(v) for v in row] for row in rows)
+    return response
+
+
+@login_required
+def transactions_csv(request):
+    """Every verified DormEscrow transaction, grouped by pod (SOW evidence list).
+
+    Has no names or usernames, so it can be shared as it is.
+    """
+    _staff_only(request)
+    rows = (
+        ChainTransaction.objects.filter(status='success').select_related('pod', 'submitted_by')
+        .order_by('contract_id', 'chain_pod_id', 'ledger', 'pk')
+    )
+    return _csv('dormmatch-transactions.csv', [
+        'contract', 'pod', 'pod_status', 'call', 'tx_hash', 'ledger', 'ledger_closed_at', 'wallet', 'made_by',
+        'event', 'verified_at', 'explorer_url',
+    ], ([
+        t.contract_id, t.chain_pod_id, t.pod.display_status if t.pod else '', t.function, t.tx_hash, t.ledger,
+        t.ledger_closed_at.isoformat() if t.ledger_closed_at else '', t.invoking_wallet,
+        '' if t.submitted_by is None else 'staff' if t.submitted_by.is_staff or t.submitted_by.is_superuser else 'student',
+        t.event_summary, t.verified_at.isoformat() if t.verified_at else '', t.explorer_url,
+    ] for t in rows))
 
 
 @login_required
 def feedback_csv(request):
     """All survey responses as CSV (the SOW's survey export)."""
-    import csv
-
-    from django.http import HttpResponse
-
     _staff_only(request)
-    response = HttpResponse(content_type='text/csv')
-    response['Content-Disposition'] = 'attachment; filename="dormmatch-tester-survey.csv"'
-    writer = csv.writer(response)
-    writer.writerow(['submitted_at', 'username', 'wallet', 'booking', 'pod', 'rating',
-                     'wallet_setup', 'trust_escrow', 'comment', 'deposit_tx'])
-    for f in TesterFeedback.objects.select_related('user', 'booking__pod').order_by('created_at'):
-        writer.writerow([
+    return _csv('dormmatch-tester-survey.csv', ['submitted_at', 'username', 'wallet', 'booking', 'pod', 'rating',
+                     'wallet_setup', 'trust_escrow', 'comment', 'deposit_tx'], ([
             f.created_at.isoformat(), f.user.get_username(), f.wallet_address, f.booking_id,
             f.booking.pod.chain_pod_id if f.booking.pod else '', f.rating, f.wallet_setup,
             '' if f.trust_escrow is None else ('yes' if f.trust_escrow else 'no'), f.comment,
             f.booking.deposit_tx_hash or '',
-        ])
-    return response
+        ] for f in TesterFeedback.objects.select_related('user', 'booking__pod').order_by('created_at')))

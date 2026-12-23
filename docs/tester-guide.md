@@ -64,5 +64,5 @@ If the room doesn't fill in time, or the operator cancels it, a **Refund … XLM
 | "Your wallet is on G…. Switch to your linked account" | Freighter is on another account: switch to the one you linked |
 | Freighter shows the wrong network | Switch Freighter to **Testnet** and try again |
 | "Every seat is paid or being paid for right now" | Someone is mid-payment; try again in 10 minutes or pick another room |
-| The booking says "Verifying payment" | Your payment is on the ledger; it's confirmed automatically within about 10 minutes |
+| The booking says "Verifying payment" | Your payment is on the ledger; it's confirmed automatically, usually within about 5 minutes |
 | Anything else | Message the DormMatch team with a screenshot. Never send your recovery phrase |

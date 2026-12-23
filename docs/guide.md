@@ -139,8 +139,14 @@ A pass expires unpaid 10-minute holds, polls pending hashes (giving up after an 
 **Scheduled in production:**
 
 1. Generate a secret: `openssl rand -hex 32`.
-2. Set it as `CRON_SECRET` in Vercel's environment variables and as a GitHub Actions secret named `CRON_SECRET`.
-3. `.github/workflows/monitor.yml` calls `GET /escrow/monitor/run/` every 10 minutes with `Authorization: Bearer <CRON_SECRET>`; `vercel.json` also schedules it daily through Vercel Cron. The endpoint runs one pass with the audit and answers 200, or 409 if the audit finds a problem.
+2. Set it as `CRON_SECRET` in Vercel's environment variables, then redeploy.
+3. In Supabase, open **Integrations > Vault > Add new secret** and save the same value under the name `dormmatch_cron_secret`.
+4. Run [`scripts/supabase-monitor-schedule.sql`](../scripts/supabase-monitor-schedule.sql) in the Supabase SQL editor. Supabase Cron then calls `GET /escrow/monitor/run/` every 5 minutes with `Authorization: Bearer <CRON_SECRET>`.
+5. After 5 minutes, run the check at the bottom of that file. The latest answers should show `status_code` 200.
+
+The endpoint runs one pass with the audit and answers 200, or 409 if the audit finds a problem. Backups: `vercel.json` also calls it once a day, and `.github/workflows/monitor.yml` runs it by hand (needs a `CRON_SECRET` repository secret). GitHub's own schedule isn't used because it ran only 3 to 4 times a day.
+
+**Transaction list:** staff can download every verified transaction, grouped by pod, from **Operator: Progress** (`/operator/transactions.csv`). It has wallet addresses but no names.
 
 ## 8. Production deploy (Vercel + Supabase)
 
