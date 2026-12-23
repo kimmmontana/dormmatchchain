@@ -203,3 +203,24 @@ class EscrowVerificationTests(SimpleTestCase):
     def test_old_pod_cannot_be_opened(self, *mocks):
         student, *_ = escrow.fetch_call(WEEK2_DEPOSIT).args
         self.assertFails("too long ago", escrow.verify_open_pod, WEEK2_DEPOSIT, operator=student, room_id=1)
+
+
+@override_settings(STELLAR_ESCROW_CONTRACT_ID=ESCROW_ID)
+class EventScanWindowTests(SimpleTestCase):
+    """RPC drops its oldest ledger every few seconds, even in the middle of a scan."""
+
+    @patch("dormmatch.escrow.SorobanServer")
+    def test_scan_survives_the_window_moving(self, server_class):
+        window = {"oldest": 1_000, "latest": 121_000}
+
+        def get_events(start_ledger=None, filters=None, cursor=None, limit=None):
+            if start_ledger is not None and not window["oldest"] <= start_ledger <= window["latest"]:
+                raise ValueError("startLedger must be within the ledger range")
+            response = MagicMock(events=[], cursor=None, oldest_ledger=window["oldest"], latest_ledger=window["latest"])
+            window["oldest"] += 1
+            window["latest"] += 1
+            return response
+
+        server_class.return_value.get_latest_ledger.return_value.sequence = window["latest"]
+        server_class.return_value.get_events.side_effect = get_events
+        self.assertEqual(escrow.recent_event_hashes(), {})
