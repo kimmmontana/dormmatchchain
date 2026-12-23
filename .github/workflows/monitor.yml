@@ -1,11 +1,10 @@
-name: Escrow monitor
+name: Escrow monitor (manual)
 
-# Runs one monitor_escrow pass on production every 10 minutes: polls pending
-# DormEscrow transactions, finds missed payments and audits settlements.
+# Runs one monitor_escrow pass on production when someone clicks "Run workflow".
+# The schedule lives in Supabase Cron (scripts/supabase-monitor-schedule.sql):
+# GitHub started a 10-minute schedule only 3 to 4 times a day.
 # Needs the repository secret CRON_SECRET (same value as on Vercel).
 on:
-  schedule:
-    - cron: "*/10 * * * *"
   workflow_dispatch:
 
 permissions: {}
@@ -20,8 +19,8 @@ jobs:
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
         run: |
           if [ -z "$CRON_SECRET" ]; then
-            echo "CRON_SECRET is not set; skipping."
-            exit 0
+            echo "::error::Add the CRON_SECRET repository secret first."
+            exit 1
           fi
           curl --fail-with-body --silent --show-error --max-time 120 \
             -H "Authorization: Bearer $CRON_SECRET" \
