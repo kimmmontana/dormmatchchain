@@ -319,6 +319,10 @@ def _cursor_ledger(cursor):
     return int(cursor.split("-")[0]) >> 32
 
 
+# Ledgers to stay inside RPC's moving history window (about 2 minutes).
+EVENT_SCAN_MARGIN = 24
+
+
 def recent_event_hashes(page_size=1000):
     """Every DormEscrow event Soroban RPC still holds (about 7 days), as
     {(event name, *topics): tx_hash}. Used to find a transaction whose hash
@@ -331,10 +335,14 @@ def recent_event_hashes(page_size=1000):
     filters = [EventFilter(event_type=EventFilterType.CONTRACT, contract_ids=[settings.STELLAR_ESCROW_CONTRACT_ID])]
     found = {}
     try:
-        # A one-event probe at the newest ledger tells us the oldest ledger RPC keeps.
+        # A one-event probe near the newest ledger tells us the oldest ledger RPC keeps.
+        # Both ends move every ~5 seconds, so stay EVENT_SCAN_MARGIN inside them:
+        # starting exactly at the oldest ledger fails once RPC drops it.
         latest = server.get_latest_ledger().sequence
-        oldest = server.get_events(start_ledger=latest, filters=filters, limit=1).oldest_ledger
-        response = server.get_events(start_ledger=oldest, filters=filters, limit=page_size)
+        oldest = server.get_events(
+            start_ledger=max(latest - EVENT_SCAN_MARGIN, 1), filters=filters, limit=1).oldest_ledger
+        response = server.get_events(
+            start_ledger=min(oldest + EVENT_SCAN_MARGIN, latest), filters=filters, limit=page_size)
         while True:
             for event in response.events:
                 topics = tuple(_native(stellar_xdr.SCVal.from_xdr(t)) for t in event.topic)
